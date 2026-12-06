@@ -265,10 +265,13 @@ export class BrowserSession {
         if (known?.closed) await this.drop(owner, known)
         const tab =
           this.tabs.get(owner) ??
-          (await abortable(this.create(owner, driver, bounded), bounded).catch(async (error: unknown) => {
-            await this.stop(driver)
-            throw error
-          }))
+          (await abortable(this.create(owner, driver, bounded), AbortSignal.timeout(20000)).catch(
+            async (error: unknown) => {
+              // Keep this owner's queue until creation can close a late target after caller cancellation.
+              if (!bounded.aborted || error !== bounded.reason) await this.stop(driver)
+              throw error
+            },
+          ))
         const active = AbortSignal.any([bounded, AbortSignal.timeout(this.options.callTimeout ?? 60000)])
         const cancel = () => {
           void this.drop(owner, tab).catch(() => {})
@@ -366,6 +369,7 @@ export class BrowserSession {
   }
 
   private async create(owner: string, driver: Driver, signal: AbortSignal) {
+    signal.throwIfAborted()
     this.opening++
     try {
       const target = Schema.decodeUnknownSync(Schema.Struct({ targetId: Schema.String }))(

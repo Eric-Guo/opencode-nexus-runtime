@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { Schema } from "effect"
 import type { JsonObject } from "@cybros/agent"
 import { browserTools } from "../src/browser"
 import { BrowserSession, command, evaluate } from "../src/browser-session"
@@ -90,6 +91,46 @@ test.skipIf(!chromium)("A browser tool deadline returns an error and replaces on
 
     const canceled = AbortSignal.abort(new Error("Caller canceled browser work"))
     await expect(snapshotTool.execute({}, { ...context, signal: canceled })).rejects.toThrow("Caller canceled")
+  } finally {
+    owner.abort()
+    await browser.close()
+  }
+})
+
+test.skipIf(!chromium)("Canceling a first browser tab leaves an existing run's tab intact", async () => {
+  const owner = new AbortController()
+  const cancel = new AbortController()
+  const browser = new BrowserSession(chromium!, owner.signal)
+
+  try {
+    const tab = await browser.run("sibling", owner.signal, async (tab) => {
+      await evaluate(tab, "document.title = 'Existing run'")
+      await command(tab, "Target.setDiscoverTargets", { discover: true })
+      return tab
+    })
+    let opened: string | undefined
+    const decodeTarget = Schema.decodeUnknownOption(Schema.Struct({ targetId: Schema.String, type: Schema.String }))
+
+    tab.driver.listeners.add((frame) => {
+      if (frame.method !== "Target.targetCreated" || opened) return
+
+      const target = decodeTarget(frame.params?.targetInfo)
+      if (target._tag === "None" || target.value.type !== "page" || target.value.targetId === tab.target) return
+
+      opened = target.value.targetId
+      cancel.abort(new Error("Cancel opening browser tab"))
+    })
+
+    await expect(browser.run("cancelled", cancel.signal, () => Promise.resolve())).rejects.toThrow(
+      "Cancel opening browser tab",
+    )
+    expect(await browser.run("sibling", owner.signal, (tab) => evaluate(tab, "document.title"))).toBe("Existing run")
+
+    await browser.run("cancelled", owner.signal, async (replacement) => {
+      const targets = await command(replacement, "Target.getTargets")
+      expect(replacement.target).not.toBe(opened)
+      expect(targets.targetInfos).not.toContainEqual(expect.objectContaining({ targetId: opened }))
+    })
   } finally {
     owner.abort()
     await browser.close()
