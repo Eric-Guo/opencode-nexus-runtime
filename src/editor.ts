@@ -13,6 +13,7 @@ import {
 } from "@agentclientprotocol/sdk"
 import {
   Client,
+  NotFound,
   Unauthorized,
   type ExecutionDecision,
   type InputExecution,
@@ -42,6 +43,7 @@ type Session = {
   local: boolean
   port?: EditorPort
   mountedMcp: boolean
+  ended?: boolean
   last?: { execution: InputExecution; transcript: EditorTranscript }
   question?: { decision: ExecutionDecision; execution: InputExecution; transcript: EditorTranscript }
 }
@@ -132,7 +134,7 @@ export async function editor(stream: Stream, status: Status, token: string, opti
   const requireSession = (id: string) => {
     const session = sessions.get(id)
 
-    if (!session) throw RequestError.resourceNotFound(id)
+    if (!session || session.ended) throw RequestError.resourceNotFound(id)
 
     return session
   }
@@ -192,14 +194,18 @@ export async function editor(stream: Stream, status: Status, token: string, opti
     execution: InputExecution,
     transcript: EditorTranscript,
     peer: AgentContext,
-    signal: AbortSignal,
+    caller: AbortSignal,
   ) => {
     const streaming = new AbortController()
+    const ended = new AbortController()
+    const signal = AbortSignal.any([caller, ended.signal])
     let watcher: Promise<void> | undefined
     const dismissed = new Set<string>()
 
     try {
-      while (!signal.aborted) {
+      while (true) {
+        signal.throwIfAborted()
+
         const snapshot = await execution.recover({ signal }).then(executionSnapshot)
 
         if (execution.blocked_reason)
@@ -223,7 +229,36 @@ export async function editor(stream: Stream, status: Status, token: string, opti
                   if (!options.signal.aborted) await setTimeout(1000, undefined, options)
                 }
               }
+
+              const end = () => {
+                session.ended = true
+                ended.abort()
+              }
+              let reconnecting = false
+
               await Promise.allSettled([
+                watch(async () => {
+                  if (reconnecting) {
+                    const closed = await nexus.workspace
+                      .conversation(id)
+                      .fetch(options)
+                      .then(
+                        (conversation) => !!conversation.archived_at,
+                        (error: unknown) => error instanceof NotFound && error.code === "not_found",
+                      )
+
+                    if (closed) return end()
+                  }
+
+                  reconnecting = true
+
+                  for await (const event of await realtime.conversationEvents(nexus.identity!.workspace, id, options)) {
+                    if (event.type !== "conversation_ended") continue
+
+                    end()
+                    break
+                  }
+                }),
                 watch(async () => {
                   for await (const frame of await realtime.conversationTranscript(
                     nexus.identity!.workspace,
@@ -252,6 +287,7 @@ export async function editor(stream: Stream, status: Status, token: string, opti
         if (snapshot?.terminal) {
           streaming.abort()
           await watcher
+          signal.throwIfAborted()
           await transcript.settle(snapshot.content ?? "")
           if (["failed", "timed_out", "uncertain"].includes(snapshot.status ?? "") || snapshot.failure_reason)
             throw new RequestError(-32603, snapshot.failure_reason ?? "Nexus execution failed", {
@@ -401,9 +437,8 @@ export async function editor(stream: Stream, status: Status, token: string, opti
 
         await setTimeout(500, undefined, { signal })
       }
-
-      return { stopReason: "cancelled" as const }
     } catch (error) {
+      if (session.ended) throw RequestError.resourceNotFound(id)
       if (signal.aborted) return { stopReason: "cancelled" as const }
 
       throw error
@@ -493,7 +528,14 @@ export async function editor(stream: Stream, status: Status, token: string, opti
     signal: AbortSignal,
     replay: boolean,
   ) => {
-    const conversation = await nexus.workspace.conversation(id).fetch({ signal })
+    const conversation = await nexus.workspace
+      .conversation(id)
+      .fetch({ signal })
+      .catch((error: unknown) => {
+        if (error instanceof NotFound && error.code === "not_found") throw RequestError.resourceNotFound(id)
+
+        throw error
+      })
 
     if (conversation.archived_at) throw RequestError.resourceNotFound(id)
 
@@ -743,10 +785,11 @@ export async function editor(stream: Stream, status: Status, token: string, opti
       return { configOptions }
     })
     .onNotification("session/cancel", async ({ params }) => {
-      if (!sessions.has(params.sessionId)) return
+      const session = sessions.get(params.sessionId)
+      if (!session || session.ended) return
 
       pending.get(params.sessionId)?.abort()
-      sessions.get(params.sessionId)!.question = undefined
+      session.question = undefined
       await nexus.workspace
         .conversation(params.sessionId)
         .cancel()

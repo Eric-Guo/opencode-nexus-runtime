@@ -9,6 +9,7 @@ export async function editorFixture(
   route: (request: Request) => Response | undefined | Promise<Response | undefined>,
   options: EditorOptions = {},
   configuration = client(),
+  websocket?: Bun.WebSocketHandler<undefined>,
 ) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "nexus-editor-")))
   const updates: SessionNotification[] = []
@@ -16,7 +17,10 @@ export async function editorFixture(
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    websocket: websocket ?? { message() {} },
+    async fetch(request, server) {
+      if (websocket && server.upgrade(request, { headers: { "Sec-WebSocket-Protocol": "actioncable-v1-json" } })) return
+
       requests.push(request.method + " " + new URL(request.url).pathname)
       const response = await route(request)
 

@@ -3,6 +3,21 @@ import { editorFixture } from "./fixture/editor"
 import { conversationFixture } from "./fixture/conversation"
 
 test.each(["session/load", "session/resume"] as const)(
+  "ACP %s distinguishes a missing conversation from a service failure",
+  async (method) => {
+    let status = 404
+    await using fixture = await editorFixture((request) => {
+      if (new URL(request.url).pathname.endsWith("/conversations/conversation"))
+        return Response.json({ error: { code: status === 404 ? "not_found" : "daemon_stopping" } }, { status })
+    })
+
+    await expect(fixture.attach(method)).rejects.toMatchObject({ code: -32002 })
+    status = 503
+    await expect(fixture.attach(method)).rejects.toMatchObject({ code: -32603 })
+  },
+)
+
+test.each(["session/load", "session/resume"] as const)(
   "ACP %s binds a foreign runner’s directories without publishing local editor capabilities",
   async (method) => {
     const calls: string[] = []

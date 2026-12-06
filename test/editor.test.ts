@@ -147,6 +147,90 @@ test("terminal editor failures carry the run, turn and Nexus failure reason key"
   })
 })
 
+test.each(["connected", "reconnecting"] as const)(
+  "ACP ends its active follow when a conversation is archived while %s and leaves kernel work running",
+  async (connection) => {
+    const reconnect = connection === "reconnecting"
+    let archived = false
+    let completed = false
+    await using fixture = await editorFixture(
+      (request) => {
+        const path = new URL(request.url).pathname
+        if (archived && path.endsWith("/conversations/conversation"))
+          return Response.json({ conversation: conversationFixture({ archived_at: "2026-12-06T00:00:00Z" }) })
+
+        if (path.endsWith("/events"))
+          return Response.json({
+            events: [
+              {
+                type: "input_materialized",
+                sequence: 1,
+                cursor: "materialized",
+                public_id: "materialized",
+                resource: { type: "conversation", public_id: "conversation" },
+                occurred_at: "now",
+                payload: { input_public_id: "input", turn_public_id: "turn", variant_public_id: "variant" },
+              },
+            ],
+            pagination: { next_after: null, watermark: 1 },
+          })
+        if (path.endsWith("/variants"))
+          return Response.json({
+            turn: { public_id: "turn" },
+            variants: [
+              { public_id: "variant", source: "model", status: completed ? "completed" : "running", active: true },
+            ],
+          })
+      },
+      { submit: async () => "input" },
+      client(),
+      {
+        open(socket) {
+          socket.send(JSON.stringify({ type: "welcome" }))
+        },
+        message(socket, body) {
+          const message = JSON.parse(body.toString())
+          if (message.command !== "subscribe") return
+          const identifier = message.identifier
+          const host = JSON.parse(identifier)
+          socket.send(JSON.stringify({ identifier, type: "confirm_subscription" }))
+          if (!host.items && !reconnect)
+            socket.send(
+              JSON.stringify({
+                identifier,
+                message: {
+                  event: {
+                    type: "conversation_ended",
+                    sequence: 2,
+                    cursor: "archived",
+                    public_id: "archived",
+                    resource: { type: "conversation", public_id: "conversation" },
+                    occurred_at: "now",
+                    payload: { reason: "archived", conversation_public_id: "conversation" },
+                  },
+                },
+              }),
+            )
+          if (host.items !== "progress") return
+          if (reconnect && !archived) {
+            archived = true
+            socket.close()
+            return
+          }
+
+          completed = true
+        },
+      },
+    )
+    await fixture.attach("session/resume")
+    await expect(fixture.prompt("Hello")).rejects.toMatchObject({ code: -32002 })
+    await expect(
+      fixture.peer.agent.request("session/set_mode", { sessionId: "conversation", modeId: "ask" }),
+    ).rejects.toMatchObject({ code: -32002 })
+    expect(fixture.requests.filter((request) => request.startsWith("POST") || request.startsWith("PATCH"))).toEqual([])
+  },
+)
+
 test("ACP initializes without kernel requests and authenticates before session setup", async () => {
   const calls: string[] = []
   const server = Bun.serve({
