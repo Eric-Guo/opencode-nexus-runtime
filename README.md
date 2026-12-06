@@ -4,6 +4,10 @@ OpenCode's managed service hosts the Nexus Agent and Local Runner. The runtime
 uses the packaged TypeScript Nexus SDK and OpenCode's host services. Enablement
 is controlled by `experimental.nexus_runtime`.
 
+Develop and test this package in the `packages/nexus-runtime` submodule of
+OpenCode’s `eric_dev` branch. From the OpenCode root, run
+`git submodule update --init -- packages/nexus-runtime` and `bun install`.
+
 ## Application settings and one-shot runs
 
 `opencode nexus settings` reads the installation's application policy. Update individual

@@ -5,8 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/anomalyco/opencode.git",
-    "directory": "packages/nexus-runtime"
+    "url": "git+https://git.thape.com.cn/ai/opencode-nexus-runtime.git"
   },
   "publishConfig": {
     "access": "public"
