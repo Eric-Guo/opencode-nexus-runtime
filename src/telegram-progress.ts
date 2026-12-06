@@ -95,7 +95,8 @@ export class TelegramProgress {
       }
       if (held.disabled) continue
       const text = telegramPreview(
-        (headings[held.status] ?? "Checking the request status.") + (held.action ? "\nNow: " + held.action : ""),
+        (headings[held.status] ?? "Checking the request status.") +
+          (live && held.action ? "\nNow: " + held.action : ""),
       )
       if (held.text === text && now - (held.at ?? 0) < 15000) continue
       const method = !route.group && !held.plain ? "sendMessageDraft" : held.message ? "editMessageText" : "sendMessage"

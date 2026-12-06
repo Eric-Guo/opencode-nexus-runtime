@@ -1,14 +1,23 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import type { JsonObject } from "@cybros/agent"
+import type { ExecutionSnapshot, JsonObject } from "@cybros/agent"
 import { NexusApplication } from "../src/application"
 import { TelegramSettings } from "../src/telegram-settings"
 import { TelegramUpdate } from "../src/telegram-update"
 import { TelegramIngress } from "../src/telegram-ingress"
-import { TelegramState, telegramRouteKey, telegramRoom, telegramState } from "../src/telegram-state"
+import {
+  TelegramConnectionState,
+  TelegramState,
+  telegramRouteKey,
+  telegramRoom,
+  telegramState,
+} from "../src/telegram-state"
 import { telegramSetup } from "../src/telegram-setup"
 import { scheduleRule, scheduleTime } from "../src/jobs"
-import { telegramChunks } from "../src/telegram-api"
+import { TelegramAPI, telegramChunks } from "../src/telegram-api"
+import { TelegramTransport } from "../src/telegram-transport"
+import { TelegramProgress } from "../src/telegram-progress"
+import { StoreDocument } from "../src/document"
 import { storeFixture } from "./fixture/store"
 import { conversationFixture, inputFixture, turnFixture } from "./fixture/conversation"
 
@@ -56,6 +65,7 @@ function fixture(group = true, speech_model?: string) {
   const sent: JsonObject[] = []
   const mediaSent: { method: string; name: string; type: string; size: number }[] = []
   const previews: JsonObject[] = []
+  const previewEdits: JsonObject[] = []
   const inputs: { key: string; body: JsonObject; conversation: string }[] = []
   const queueWrites: { id: string; method: string; body?: unknown }[] = []
   const requests: string[] = []
@@ -204,6 +214,10 @@ function fixture(group = true, speech_model?: string) {
       return Response.json({ ok: true, result: true })
     if (path.endsWith("/sendMessageDraft")) {
       previews.push((await request.json()) as JsonObject)
+      return Response.json({ ok: true, result: true })
+    }
+    if (path.endsWith("/editMessageText")) {
+      previewEdits.push((await request.json()) as JsonObject)
       return Response.json({ ok: true, result: true })
     }
     if (path.endsWith("/stop")) return Response.json({ run: { public_id: "run", status: "canceled" } })
@@ -747,6 +761,7 @@ function fixture(group = true, speech_model?: string) {
     sent,
     mediaSent,
     previews,
+    previewEdits,
     inputs,
     queueWrites,
     store: service.state,
@@ -1492,6 +1507,70 @@ test("Telegram active participation discards an unsent candidate after the Bot c
   await peer.open().tick(connection, now + 7001)
   expect(peer.state.inference).toBe(0)
   expect(peer.sent.some((row) => row.text === "A useful brief reply.")).toBe(false)
+})
+
+test.each([
+  { superseded: false, text: "Completed." },
+  { superseded: true, text: "This execution is no longer current." },
+])("Telegram finishes an existing preview with only its terminal status ($text)", async ({ superseded, text }) => {
+  using peer = fixture()
+  const document = new StoreDocument(
+    peer.client.profile.storeEntries,
+    "opencode.telegram.bot",
+    bot,
+    Schema.decodeUnknownSync(TelegramState),
+  )
+  const transport = new TelegramTransport(
+    new TelegramAPI("token", AbortSignal.timeout(2000), peer.server.url.origin),
+    new StoreDocument(
+      peer.client.profile.storeEntries,
+      "opencode.telegram.connection",
+      connection,
+      Schema.decodeUnknownSync(TelegramConnectionState),
+    ),
+  )
+  const progress = new TelegramProgress(() => transport)
+  const work = {
+    id: "work",
+    route: { connection, chat: "-100", topic: 3, group: true },
+    target: { workspace: "workspace", conversation: "conversation" },
+    requester: "10",
+    speaker: "speaker",
+    source: [1],
+    input: "input",
+    voice: false,
+  }
+  const running: ExecutionSnapshot = {
+    execution: { turn_public_id: "turn", variant_public_id: "variant", run_public_id: "run" },
+    variant: null,
+    status: "running",
+    run_status: "running",
+    attention: null,
+    failure_reason: null,
+    failure_reason_key: null,
+    needs_attention: false,
+    content: null,
+    terminal: false,
+  }
+  peer.state.running = true
+  const run = await peer.client.workspace("workspace").run("run").fetch()
+
+  progress.observe(document, work, running, run)
+  await progress.flush(connection, now)
+  expect(peer.sent).toEqual([
+    { chat_id: "-100", message_thread_id: 3, text: "Working on your request.\nNow: Thinking" },
+  ])
+
+  progress.observe(
+    document,
+    work,
+    superseded
+      ? { ...running, execution: { ...running.execution, run_public_id: "next-run" } }
+      : { ...running, status: "completed", run_status: "completed", terminal: true },
+  )
+  await progress.flush(connection, now + 4000)
+  expect(peer.previewEdits).toEqual([{ chat_id: "-100", message_thread_id: 3, message_id: 1001, text }])
+  expect(peer.sent).toHaveLength(1)
 })
 
 test("Telegram rejects stale draft stops and keeps exact ownership through restart", async () => {
