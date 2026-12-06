@@ -152,6 +152,50 @@ test("Input admission freezes policy before POST and replays the same body after
   }
 })
 
+test("A blocked first reply consumes the title attempt without starting inference", async () => {
+  const attempted = Promise.withResolvers<JsonObject>()
+  let forks = 0
+  const fixture = storeFixture(async (request) => {
+    const path = new URL(request.url).pathname
+    if (path.endsWith("/conversations/conversation"))
+      return Response.json({
+        conversation: conversationFixture({ metadata: { "opencode.title_pending": true } }),
+      })
+    if (path.endsWith("/inputs") && request.method === "POST") {
+      const key = request.headers.get("idempotency-key")
+
+      return Response.json(
+        { input: inputFixture({ public_id: key, state: key === "first" ? "blocked" : "pending" }) },
+        { status: 202 },
+      )
+    }
+    if (path.endsWith("/forks")) {
+      forks++
+      return Response.json({ error: { code: "unexpected_title_fork" } }, { status: 500 })
+    }
+    if (path.endsWith("/conversations/conversation/store_entries") && request.method === "POST") {
+      const body = (await request.clone().json()) as { store_entry: { key: string; value: JsonObject } }
+      if (body.store_entry.key === "title") attempted.resolve(body.store_entry.value)
+    }
+  })
+  const application = new NexusApplication(
+    fixture.client,
+    { workspace: "workspace", agent: "main", runner: "runner" },
+    () => ({ default_model: "provider/model", title_model: "follow_current" }),
+  )
+  const target = { workspace: "workspace", conversation: "conversation" }
+
+  try {
+    expect((await application.submit({ ...target, key: "first", text: "Blocked reply" })).input.state).toBe("blocked")
+    expect((await application.submit({ ...target, key: "next", text: "Allowed reply" })).input.state).toBe("pending")
+    expect(await attempted.promise).toEqual({ conversation: "conversation", input: "first" })
+    expect(forks).toBe(0)
+  } finally {
+    await application.titles.close()
+    fixture.server.stop(true)
+  }
+})
+
 test("Following recovers the requested input from HTTP after missing events and chooses its fallback chain", async () => {
   const paths: string[] = []
   const fixture = storeFixture((request) => {

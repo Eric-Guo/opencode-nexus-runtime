@@ -140,7 +140,7 @@ export class NexusApplication {
         }
         this.lifecycle.adopt(input.workspace, input.conversation)
       },
-      (target, input, body, replayed) => this.titles.accept(target, input, body, replayed),
+      (target, input, body, replayed, blocked) => this.titles.accept(target, input, body, replayed, blocked),
       admissionDirectory,
     )
     this.presets = new Presets(

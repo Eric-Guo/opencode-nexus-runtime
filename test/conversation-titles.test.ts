@@ -3,7 +3,17 @@ import { ConversationTitles } from "../src/conversation-titles"
 import { storeFixture } from "./fixture/store"
 import { conversationFixture, inputFixture } from "./fixture/conversation"
 
-for (const mode of ["follow_current", "lane/title-model", "unicode", "none", "manual", "failed", "shutdown"])
+for (const mode of [
+  "follow_current",
+  "lane/title-model",
+  "unicode",
+  "none",
+  "manual",
+  "failed",
+  "replaced",
+  "fallback",
+  "shutdown",
+])
   test("conversation titles respect " + mode + " and consume one durable attempt", async () => {
     const control = { title: "", forks: 0, removed: 0, patches: 0 }
     const generating = Promise.withResolvers<void>()
@@ -71,17 +81,32 @@ for (const mode of ["follow_current", "lane/title-model", "unicode", "none", "ma
             {
               public_id: "variant",
               source: "original",
-              status: mode === "failed" ? "failed" : "completed",
+              active: mode !== "replaced" && mode !== "fallback",
+              status: mode === "failed" || mode === "fallback" ? "failed" : "completed",
               content:
                 mode === "unicode"
                   ? '"' + "x".repeat(254) + '😀 extra"\nUnwanted line'
                   : '"A useful title"\nUnwanted line',
               run_public_id: "run",
             },
+            ...(mode === "replaced" || mode === "fallback"
+              ? [
+                  {
+                    public_id: "next-variant",
+                    source: mode === "fallback" ? "fallback" : "regenerate",
+                    origin_variant_public_id: "variant",
+                    active: true,
+                    status: "completed",
+                    content: "A new title candidate",
+                    run_public_id: "next-run",
+                  },
+                ]
+              : []),
           ],
         })
       }
       if (path.endsWith("/runs/run")) return Response.json({ run: { public_id: "run", status: "completed" } })
+      if (path.endsWith("/runs/next-run")) return Response.json({ run: { public_id: "next-run", status: "completed" } })
     })
     const titles = new ConversationTitles(fixture.client, () =>
       mode === "none" ? null : mode === "lane/title-model" ? mode : "follow_current",
@@ -108,7 +133,8 @@ for (const mode of ["follow_current", "lane/title-model", "unicode", "none", "ma
       await pending
       expect(control.forks).toBe(mode === "none" ? 0 : 1)
       expect(control.removed).toBe(mode === "none" ? 0 : 1)
-      expect(control.patches).toBe(["follow_current", "lane/title-model", "unicode"].includes(mode) ? 1 : 0)
+      expect(control.patches).toBe(["follow_current", "lane/title-model", "unicode", "fallback"].includes(mode) ? 1 : 0)
+      if (mode === "fallback") expect(control.title).toBe("A new title candidate")
       if (mode === "unicode") {
         expect(control.title).toBe("x".repeat(254) + "😀")
         expect(control.title.isWellFormed()).toBe(true)

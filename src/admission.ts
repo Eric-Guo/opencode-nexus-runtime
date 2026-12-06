@@ -99,6 +99,7 @@ export class InputAdmissions {
       input: string,
       body: CreateInput,
       replayed: boolean,
+      blocked: boolean,
     ) => Promise<void>,
     directory?: string,
   ) {
@@ -151,8 +152,14 @@ export class InputAdmissions {
             admittedAt: receipt.input.created_at,
           },
     )
-    if (receipt.input.state !== "blocked")
-      void this.submitted?.(input, receipt.input.public_id, accepted.body, receipt.replayed).catch(() => {})
+    const blocked = receipt.input.state === "blocked"
+    const submitted = this.submitted?.(input, receipt.input.public_id, accepted.body, receipt.replayed, blocked).catch(
+      () => {},
+    )
+
+    // A blocked reply consumes the title attempt without waiting for inference.
+    if (blocked) await submitted
+
     return receipt
   }
 
