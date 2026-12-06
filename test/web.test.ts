@@ -232,6 +232,38 @@ test("web cancellation interrupts response-body waits and canonical URL refusals
   }
 })
 
+test("web fetch reports the requested host and total deadline across redirects", async () => {
+  const stalled = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname
+      requests.push(path)
+
+      if (path === "/redirect") return new Response(null, { status: 302, headers: { Location: "/slow" } })
+      if (path === "/delayed-hop")
+        return new Response(null, { status: 302, headers: { Location: "/slow", "Retry-After": "1" } })
+      return stalled.promise
+    },
+  })
+
+  try {
+    for (const path of ["/slow", "/redirect", "/delayed-hop"]) {
+      const result = await webFetch(new URL(path, server.url).href, new AbortController().signal, undefined, {
+        allowPrivateNetwork: true,
+        totalTimeout: 250,
+      })
+
+      expect(result).toMatchObject({ is_error: true, content: "127.0.0.1 did not answer within 0.25s" })
+    }
+    expect(requests).toEqual(["/slow", "/redirect", "/slow", "/delayed-hop"])
+  } finally {
+    stalled.resolve(new Response(null))
+  }
+})
+
 test("web rendering detects legacy encodings, strips invisible controls and caps UTF-8 bytes and lines", async () => {
   const uploaded: Blob[] = []
   const publish = async (blob: Blob) => {

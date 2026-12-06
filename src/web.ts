@@ -102,7 +102,8 @@ export async function webFetch(
   publish: RunnerContext["publish"],
   options: WebOptions = {},
 ): Promise<Omit<CommitTask, "claim_token">> {
-  const active = AbortSignal.any([signal, AbortSignal.timeout(options.totalTimeout ?? 30000)])
+  const timeout = options.totalTimeout ?? 30000
+  const active = AbortSignal.any([signal, AbortSignal.timeout(timeout)])
   const details = {
     url: input,
     final_url: null as string | null,
@@ -313,7 +314,7 @@ export async function webFetch(
     return {
       is_error: true,
       content: active.aborted
-        ? "Web fetch exceeded its total deadline."
+        ? new URL(input).hostname.replace(/^\[|\]$/g, "") + ` did not answer within ${timeout / 1000}s`
         : error instanceof Error
           ? error.message
           : "Web fetch failed.",
