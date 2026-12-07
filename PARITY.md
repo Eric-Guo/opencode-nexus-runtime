@@ -1,7 +1,7 @@
 # Rho behavioral correspondence
 
 Reference: `agents/rho` in Cybros revision
-`432341b36f06685ad3c0ecb6ad3be3d8a3185ce3`. Paths in the first column are relative
+`357ca2a3b93a91f0438a68558f8499f065da24e5`. Paths in the first column are relative
 to that directory. Implementation and test paths are relative to this package.
 The reference checkout is used for development review only; production and CI
 need neither that checkout nor Ruby.
@@ -11,9 +11,38 @@ reshape since `0d98aa07776db6d38ca5d8bcaf4e10f80c39ed04`: `rho-t3` was removed,
 and `rho` gained Channels, Inbox, Routines, Skill drafts and the Superagent Ops
 routes. The ten executable non-WebUI packages have TypeScript owners and contract
 tests in the [reference contract anchors](#reference-contract-anchors). The latest
-review is the [December 6 swarm parity audit](#swarm-parity-audit-december-6-2026). The
+review is the [December 7 behavioral audit](#behavioral-audit-december-7-2026). The
 [WebUI parity ledger](../nexus-ui/docs/rho-webui-parity.md) tracks `rho-webui` in
 `packages/nexus-ui`.
+
+## Behavioral audit, December 7, 2026
+
+OpenCode `c685da43aa53`, runtime `0da959d5e63b` and Nexus UI `06aeefe9c8df` were the starting revisions. Against the previous reference `432341b36f06`, the only change in the Cybros Rho and TypeScript SDK trees was the checkpoint deadline test fixture. Two differences reproduced through production entry points.
+
+| Surface | Observation and evidence |
+| --- | --- |
+| ACP editor | An editor advertising form elicitation can refuse `elicitation/create` with an RPC error. Rho holds the question for the next prompt. OpenCode previously surfaced `-32601` to the caller, and load-time recovery could display the editor error as assistant text. The regression in `test/editor.test.ts` now observes the original question, resolves its task from the next prompt, and checks that only one input was submitted. Cancellation still propagates. The fresh-prompt and load-time refusal probes each passed ten consecutive runs. |
+| Telegram ingress | After the first successful `getMe`, a transient failure at that endpoint interrupted healthy `getUpdates` calls. Rho identifies the connection at startup. `TelegramIngress.pollUpdates` now reuses the successful identification for that connection instance. Explicit checks and fresh instances still contact the Bot API. The two-poll test in `test/telegram.test.ts` failed before the fix and passed ten consecutive runs afterward. |
+| Rho kernel and product | The focused 154-case run covered identity and configuration, admissions retried after a lost receipt, recovered runs, first-title ownership, Sides, Until, processes, package activation, Presets/Bots, memory review, Desk, Channels, Inbox, Routines and Skill drafts. Reviewed operations retained the addressed input, owner or revision. See `application`, `conversation-titles`, `lifecycle`, `presets` and `superagent` tests. |
+| Executor and environment | The claim journal retried settlement without reexecuting a completed tool. Targeted checks covered claim renewal, cancellation, interrupted file edits, checkpoint restore, attachments, captured roots, skills, PTY and WebRTC. The byte-preserving directory test passed on Linux x64 with Bun 1.4.4 and its matching native PTY. See `claims`, `executor`, `runner`, `checkpoint-store` and `realtime`. |
+| Code Mode and development commands | The 113-case focused run covered frozen catalogs, output selection, ordered observations, background ownership, watch/follow, run/task lookup, environment inspection and terminal output. Native handles and the existing OpenCode execution limits remain the documented contract. See `code`, `claim-control`, `dev` and `dev-worker`. |
+| Web tools and Browser | The original-host deadline diagnostic and sibling tab survival after cancellation each passed five consecutive repetitions using loopback and isolated Chromium. Fetch policy, captures and the Desktop adapter were also covered. See `web`, `browser` and `desktop-browser-host`. |
+| MCP and ACP delegation | A two-page MCP peer exposed its tool, prompt and resource on page two. All three remained accessible through the native client. Curation, mount replacement, credential refresh and local transports passed 20 runtime and 71 Core cases. Real ACP child fixtures covered cancellation, reuse and retirement with the documented native permission and capture policies. |
+| WebUI and SDK | The [UI audit](../nexus-ui/docs/rho-webui-parity.md#behavioral-audit-december-7-2026) covers conversation, management and provider workflows. A clean SDK export built with Node 26 and the package-pinned pnpm. All 135 expected files matched the vendor archive, both installed consumers and the packed runtime by path and bytes. Installed and bundled copies also contained Bun's `.bun-tag`. |
+
+**Verification.** From the ten reference gem directories, all 63 [Ruby anchor invocations](#reference-contract-anchors) passed with 889 runs and 5,942 assertions. The runner execution anchor used `-r./test/runner_test.rb`. A separate Rho ACP probe reproduced the expected hold-and-answer behavior in five assertions. The reference WebUI and terminal JavaScript suites passed 459 and 16 cases respectively.
+
+From this package, both typecheck scripts and `bun run pack` passed. The pack rebuilt the runtime, restored its source manifest byte-for-byte and included JavaScript and declarations for all nine exports. Chromium-enabled `bun run test:conformance` passed 589 cases across 87 files on macOS, with the Linux filename case checked separately. The focused CLI and Server Nexus suites passed four and one tests respectively. From the OpenCode root, `bun run check` passed with lint advisories and 43 successful typecheck tasks.
+
+### Live acceptance on the development Nexus
+
+The source service paired a disposable Agent and runner to a private workspace at `http://localhost:3000`. Its viewer and ACP subprocess used that service's registration. A first viewer create failed because the hand-built workspace fixture lacked its default memory collection. Applying the same initializer as `Workspaces::Create` allowed the original request to succeed. The viewer then preserved both scheduled input IDs across edit, reorder, stale-order refusal and reload at 390 px and 1360 px.
+
+The source ACP CLI authenticated, opened a conversation, resumed it silently and reloaded its user message exactly once. For the refusal case, a scratch Rails fixture seeded an assistant variant and used `Conversations::Turns::BackingRun.create` and `Runs::ScheduleReady` to put a real Ask task into `awaiting_input`. An ACP peer advertising form support refused the form on load. It received the original question text, answered through the next prompt and observed the same task complete through the Nexus member API. The workspace had zero model usage records.
+
+For Telegram, the production `TelegramIngress` used the scratch Agent's Nexus store and a loopback Bot API. After update 10, the next poll requested offset 11 while `getMe` returned HTTP 503. An explicit identity check and the first poll of a fresh ingress surfaced that refusal. Once the receiver recovered, the fresh ingress resumed from the persisted offset. The scratch profile entry was deleted and the receiver closed. External Telegram delivery and provider sign-in were outside the live run.
+
+Both scratch conversations were deleted. The workspace returned HTTP 404 while its Human profile still returned 200. After revocation, the Human, Agent and executor endpoints each returned 401. The scratch service and viewer ports closed. The installed service retained its endpoint, ready state, Agent, runner, workspace, directory and model. The final Nexus health request returned HTTP 200.
 
 ## Swarm parity audit, December 6, 2026
 

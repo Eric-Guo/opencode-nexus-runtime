@@ -35,6 +35,7 @@ function fixture(group = true, speech_model?: string) {
     loseInput: false,
     rateLimited: false,
     pollRetry: undefined as number | undefined,
+    identificationUnavailable: false,
     updates: [] as JsonObject[],
     uncertainSend: false,
     refusedSend: false,
@@ -186,7 +187,10 @@ function fixture(group = true, speech_model?: string) {
           },
         ],
       })
-    if (path.endsWith("/getMe"))
+    if (path.endsWith("/getMe")) {
+      if (state.identificationUnavailable)
+        return Response.json({ ok: false, error_code: 503, description: "Identification unavailable" }, { status: 503 })
+
       return Response.json({
         ok: true,
         result: {
@@ -196,6 +200,7 @@ function fixture(group = true, speech_model?: string) {
           can_read_all_group_messages: state.canReadAll,
         },
       })
+    }
     if (path.endsWith("/getChatMember")) {
       expect(await request.json()).toEqual({ chat_id: "-100", user_id: state.physical })
       return Response.json({ ok: true, result: { status: state.botMembership } })
@@ -877,6 +882,27 @@ test.each([86399, 86400])("a lost Telegram schedule response recovers at age %i 
   }
   expect(peer.schedules).toEqual([peer.schedules[0], peer.schedules[0]])
   expect(peer.saved().jobs?.[0].id).toBe("job")
+})
+
+test("Telegram polls an identified connection while getMe is unavailable and rechecks after restart", async () => {
+  using peer = fixture()
+  const ingress = peer.open()
+  const calls = (method: string) => peer.requests.filter((path) => path.endsWith("/" + method)).length
+
+  await ingress.poll(connection, now)
+  peer.state.identificationUnavailable = true
+  await ingress.poll(connection, now + 12_000)
+  expect(calls("getMe")).toBe(1)
+  expect(calls("getUpdates")).toBe(2)
+  await expect(ingress.command({ action: "telegram.connection.check", id: connection })).rejects.toThrow("503")
+
+  const restored = peer.open()
+  await expect(restored.poll(connection, now + 24_000)).rejects.toThrow("503")
+  expect(calls("getUpdates")).toBe(2)
+  peer.state.identificationUnavailable = false
+  await restored.poll(connection, now + 24_000)
+  expect(calls("getMe")).toBe(4)
+  expect(calls("getUpdates")).toBe(3)
 })
 
 test("a polling flood wait survives restart and zero permits immediate polling", async () => {

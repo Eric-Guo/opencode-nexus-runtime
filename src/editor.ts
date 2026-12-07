@@ -309,27 +309,33 @@ export async function editor(stream: Stream, status: Status, token: string, opti
           for (const decision of await execution.decisions({ signal })) {
             if (decision.kind === "ask") {
               if (state.capabilities.elicitation?.form) {
-                const response = await peer.request(
-                  "elicitation/create",
-                  {
-                    mode: "form",
-                    sessionId: id,
-                    message: decision.detail.prompt ?? "Answer requested.",
-                    requestedSchema: {
-                      type: "object",
-                      properties: {
-                        answer: {
-                          type: "string",
-                          ...(decision.detail.options ? { enum: decision.detail.options } : {}),
+                const response = await peer
+                  .request(
+                    "elicitation/create",
+                    {
+                      mode: "form",
+                      sessionId: id,
+                      message: decision.detail.prompt ?? "Answer requested.",
+                      requestedSchema: {
+                        type: "object",
+                        properties: {
+                          answer: {
+                            type: "string",
+                            ...(decision.detail.options ? { enum: decision.detail.options } : {}),
+                          },
                         },
+                        required: ["answer"],
                       },
-                      required: ["answer"],
                     },
-                  },
-                  { cancellationSignal: signal },
-                )
+                    { cancellationSignal: signal },
+                  )
+                  .catch((error: unknown) => {
+                    signal.throwIfAborted()
+                    // An editor that refused the form can answer the held question in its next prompt.
+                    if (!(error instanceof RequestError)) throw error
+                  })
 
-                if (response.action === "accept") {
+                if (response?.action === "accept") {
                   await decision.task.resolve(
                     {
                       content:
@@ -343,7 +349,7 @@ export async function editor(stream: Stream, status: Status, token: string, opti
                   await answered(execution, decision, signal)
                   continue
                 }
-                if (response.action === "decline") {
+                if (response?.action === "decline") {
                   await decision.task.resolve(
                     { outcome: "failed", content: "The user declined the question." },
                     { signal },

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { agent, client, type AnyMessage, type SessionNotification } from "@agentclientprotocol/sdk"
+import { agent, client, RequestError, type AnyMessage, type SessionNotification } from "@agentclientprotocol/sdk"
 import { Client, type JsonObject } from "@cybros/agent"
 import { mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -84,6 +84,84 @@ test("ACP reports a blocked admission as invalid parameters with the kernel reas
     code: -32602,
     message: expect.stringContaining("unknown_model"),
   })
+})
+
+test("an ACP form refusal holds the question for an answer in the next prompt", async () => {
+  const ask = {
+    key: "ask",
+    kind: "ask_task",
+    status: "awaiting_input",
+    lifetime: "foreground",
+    wake: "immediate",
+    after: [],
+    waiting_on: [],
+    prompt: "Which branch?",
+  }
+  let submitted = 0
+  let resolution: unknown
+  await using fixture = await editorFixture(
+    async (request) => {
+      const path = new URL(request.url).pathname
+      if (path.endsWith("/materialization"))
+        return Response.json({
+          materialization: {
+            input_public_id: "input",
+            turn_public_id: "turn",
+            variant_public_id: "variant",
+            run_public_id: "run",
+          },
+        })
+      if (path.endsWith("/variants"))
+        return Response.json({
+          turn: { public_id: "turn" },
+          variants: [
+            {
+              public_id: "variant",
+              source: "run",
+              status: resolution ? "completed" : "running",
+              active: true,
+              run_public_id: "run",
+              content: resolution ? "Done." : null,
+            },
+          ],
+        })
+      if (path.endsWith("/runs/run"))
+        return Response.json({
+          run: {
+            public_id: "run",
+            status: resolution ? "completed" : "needs_attention",
+            tasks: resolution ? [] : [ask],
+            attention: resolution ? null : { reason: "awaiting_human", blocked_task_keys: ["ask"] },
+          },
+        })
+      if (path.endsWith("/tasks/ask")) return Response.json({ task: ask })
+      if (path.endsWith("/tasks/ask/resolution")) {
+        resolution = await request.json()
+        return Response.json({ task: { ...ask, status: "completed" } })
+      }
+    },
+    {
+      submit: async () => {
+        submitted++
+        return "input"
+      },
+    },
+    client().onRequest("elicitation/create", ({ params }) => {
+      expect(params.message).toBe("Which branch?")
+      throw new RequestError(-32601, "The editor cannot display a form.")
+    }),
+  )
+
+  await fixture.peer.agent.request("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: { elicitation: { form: {} } },
+  })
+  await fixture.attach("session/resume")
+  expect(await fixture.prompt("Merge it.")).toEqual({ stopReason: "end_turn" })
+  expect(resolution).toBeUndefined()
+  expect(await fixture.prompt("main")).toEqual({ stopReason: "end_turn" })
+  expect(resolution).toMatchObject({ content: "main" })
+  expect(submitted).toBe(1)
 })
 
 test("terminal editor failures carry the run, turn and Nexus failure reason key", async () => {

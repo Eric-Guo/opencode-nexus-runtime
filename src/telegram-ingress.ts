@@ -92,6 +92,7 @@ export class TelegramIngress {
   private unregisterOutbox?: () => void
   private identitySlot = Promise.resolve()
   private readonly menus = new Set<string>()
+  private readonly pollIdentities = new Set<string>()
 
   constructor(
     input: unknown,
@@ -358,7 +359,11 @@ export class TelegramIngress {
   }
 
   private async pollUpdates(connection: string, now?: number) {
-    await this.identity(connection)
+    if (!this.pollIdentities.has(connection)) {
+      await this.identity(connection)
+      this.pollIdentities.add(connection)
+    }
+
     const current = (await this.connection(connection).read())!
     if (current.pending) {
       await this.ingest(connection, current.pending.update, now)
