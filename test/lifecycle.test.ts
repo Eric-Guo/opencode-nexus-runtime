@@ -380,3 +380,147 @@ test("Turn settlement observes completed work without memory review and releases
     fixture.server.stop(true)
   }
 })
+
+test("Turn lifecycle recovers position zero through regeneration and event retention loss", async () => {
+  const state = { status: "completed", followed: 0, generation: 1, regenerating: false }
+  const positions: (string | null)[] = []
+  const eventReads: (string | null)[] = []
+  const settled: unknown[] = []
+  const turn = () => ({
+    public_id: "turn",
+    input_public_id: "input",
+    position: 0,
+    kind: "direct_reply",
+    role: "assistant",
+    status: state.status,
+    visibility: "visible",
+    inherited: false,
+    reference: false,
+    created_at: "2026-01-01T00:00:00Z",
+    answering_user_public_id: "main",
+    active_variant: {
+      public_id: "variant-" + (state.regenerating ? 1 : state.generation),
+      source: "original",
+      status: state.regenerating ? "completed" : state.status,
+      content: "The answer",
+      run_public_id: "run-" + (state.regenerating ? 1 : state.generation),
+    },
+    ...(state.regenerating
+      ? {
+          running_variant: {
+            public_id: "variant-2",
+            source: "regeneration",
+            status: "running",
+            run_public_id: "run-2",
+          },
+        }
+      : {}),
+  })
+  const fixture = storeFixture((request) => {
+    const url = new URL(request.url)
+    const path = url.pathname
+    if (path.endsWith("/profile/agents")) return Response.json({ agents: [] })
+    if (path.endsWith("/conversations"))
+      return Response.json({
+        conversations: [
+          conversationFixture({ public_id: "flaky" }),
+          conversationFixture({ public_id: "foreign", answering_user_public_id: "other-agent" }),
+          conversationFixture(),
+        ],
+        pagination: { next_after: null },
+      })
+    if (path.includes("/conversations/flaky/"))
+      return Response.json({ error: { code: "unavailable" } }, { status: 503 })
+    expect(path).not.toContain("/conversations/foreign/")
+    if (path.endsWith("/turns")) {
+      const position = url.searchParams.get("after_position")
+      positions.push(position)
+      return Response.json({
+        turns: position === null ? [turn()] : [],
+        pagination: { before_position: null, after_position: null },
+      })
+    }
+    if (path.endsWith("/turns/turn")) return Response.json({ turn: turn() })
+    if (path.endsWith("/events")) {
+      const after = url.searchParams.get("after")
+      eventReads.push(after)
+      const visible = state.generation === 2 && after === null
+      return Response.json({
+        events: visible
+          ? [
+              {
+                public_id: "event-1",
+                sequence: 1,
+                cursor: "cursor",
+                type: "turn_variant",
+                resource: { type: "conversation", public_id: "conversation" },
+                occurred_at: "2026-01-01T00:00:00Z",
+                payload: { turn_public_id: "turn", variant_public_id: "variant-2" },
+              },
+            ]
+          : [],
+        pagination: {
+          next_after: visible ? "cursor" : null,
+          watermark: state.generation === 3 ? 4 : state.generation - 1,
+        },
+      })
+    }
+  })
+  const app = new NexusApplication(
+    fixture.client,
+    { agent: "main", runner: "runner", workspace: "workspace" },
+    () => ({}),
+    undefined,
+    undefined,
+    async (name, value) => {
+      if (name === "turn.settled" && value && typeof value === "object" && "run" in value) settled.push(value.run)
+    },
+    undefined,
+    {
+      async author(value) {
+        return value
+      },
+      async bindings() {
+        return []
+      },
+      async describeEnvironment() {
+        return ""
+      },
+      async follow() {
+        state.followed++
+      },
+    },
+  )
+  try {
+    await app.lifecycle.tick(AbortSignal.timeout(2000))
+    expect(positions.at(-1)).toBeNull()
+    expect(settled).toEqual(["run-1"])
+    expect(state.followed).toBe(1)
+    expect(app.lifecycle.status()).toMatchObject({ ready: false })
+    expect(app.lifecycle.hostsSnapshot()).toEqual([
+      { workspace: "workspace", conversation: "flaky" },
+      { workspace: "workspace", conversation: "conversation" },
+    ])
+    state.generation = 2
+    state.regenerating = true
+    state.status = "running"
+    await app.lifecycle.tick(AbortSignal.timeout(2000))
+    expect(settled).toEqual(["run-1"])
+    expect(state.followed).toBe(2)
+    state.regenerating = false
+    state.status = "completed"
+    await app.lifecycle.tick(AbortSignal.timeout(2000))
+    await app.lifecycle.tick(AbortSignal.timeout(2000))
+    expect(settled).toEqual(["run-1", "run-2"])
+    expect(state.followed).toBe(2)
+    expect(eventReads.at(-1)).toBe("cursor")
+    expect(positions.at(-1)).toBe("0")
+    state.generation = 3
+    // The next feed page lost its events to retention. Recovery rereads the actual settled candidate.
+    await app.lifecycle.tick(AbortSignal.timeout(2000))
+    expect(positions.at(-1)).toBeNull()
+    expect(settled).toEqual(["run-1", "run-2", "run-3"])
+  } finally {
+    fixture.server.stop(true)
+  }
+})

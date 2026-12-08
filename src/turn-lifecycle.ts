@@ -6,13 +6,20 @@ import type { InputAdmissions } from "./admission"
 import type { ExtensionLifecycle, TurnGate } from "./extension-lifecycle"
 
 const terminal = new Set(["completed", "failed", "canceled"])
+const turnChanges = new Set(["turn_created", "turn_status", "turn_variant"])
+const TurnEvent = Schema.Struct({ turn_public_id: Schema.String })
+
+type Host = {
+  workspace: string
+  conversation: string
+  after?: number
+  pending: string[]
+  cursor?: { after: string; sequence: number }
+}
 
 /** Lifecycle observation is independent of optional memory review and channel delivery. */
 export class TurnLifecycle {
-  private readonly hosts = new Map<
-    string,
-    { workspace: string; conversation: string; after: number; pending: string[] }
-  >()
+  private readonly hosts = new Map<string, Host>()
   private readonly followed = new Map<string, { notes: string; gate?: TurnGate }>()
   private readonly settled = new Set<string>()
   private readonly retired = new Set<string>()
@@ -41,7 +48,7 @@ export class TurnLifecycle {
   adopt(workspace: string, conversation: string) {
     const key = workspace + ":" + conversation
     this.retired.delete(key)
-    if (!this.hosts.has(key)) this.hosts.set(key, { workspace, conversation, after: 0, pending: [] })
+    if (!this.hosts.has(key)) this.hosts.set(key, { workspace, conversation, pending: [] })
   }
 
   async watch(signal: AbortSignal) {
@@ -74,44 +81,74 @@ export class TurnLifecycle {
           this.hosts.set(key, {
             workspace: row.workspace_public_id,
             conversation: row.public_id,
-            after: 0,
             pending: [],
           })
       }
       after = page.next_after ?? undefined
     } while (after)
+    this.issue = undefined
     for (const [key, host] of this.hosts) {
       const chat = this.member.workspace(host.workspace).conversation(host.conversation)
       await (async () => {
-        const page = await chat.turns.list({ after_position: host.after, limit: 100, include_hidden: true }, { signal })
+        const changes = await chat.events({ after: host.cursor?.after, limit: 100 }, { signal })
+        // The durable watermark advances even when its events have fallen out of retention.
+        const reset =
+          host.cursor &&
+          ((changes.items[0] && changes.items[0].sequence > host.cursor.sequence + 1) ||
+            (!changes.items.length && changes.watermark > host.cursor.sequence))
+        const page = await chat.turns.list(
+          {
+            after_position: reset ? undefined : host.after,
+            limit: 100,
+            include_hidden: true,
+          },
+          { signal },
+        )
+        const fresh = new Set(page.items.map((turn) => turn.public_id))
+        const changed = changes.items.flatMap((event) => {
+          if (!turnChanges.has(event.type)) return []
+          const payload = Schema.decodeUnknownOption(TurnEvent)(event.payload)
+          return payload._tag === "Some" ? [payload.value.turn_public_id] : []
+        })
         const pending = await Promise.all(
-          host.pending.map((id) =>
-            chat.turns.fetch(id, { include_hidden: true }, { signal }).catch((error: unknown) => {
-              if (error instanceof APIError && [404, 410].includes(error.status)) return null
-              throw error
-            }),
-          ),
+          [...new Set([...host.pending, ...changed])]
+            .filter((id) => !fresh.has(id))
+            .map((id) =>
+              chat.turns.fetch(id, { include_hidden: true }, { signal }).catch((error: unknown) => {
+                if (error instanceof APIError && [404, 410].includes(error.status)) return null
+                throw error
+              }),
+            ),
         )
         const turns = [
           ...new Map(
             [...pending.filter((row) => row !== null), ...page.items].map((turn) => [turn.public_id, turn]),
           ).values(),
         ]
-        for (const turn of turns) await this.observe(host, turn, signal)
-        host.after = Math.max(host.after, ...page.items.map((turn) => turn.position))
+        for (const turn of turns)
+          await this.observe({ workspace: host.workspace, conversation: host.conversation }, turn, signal)
+        host.after = page.items.at(-1)?.position ?? (reset ? undefined : host.after)
+        const last = changes.items.at(-1)
+        if (last) host.cursor = { after: changes.next_after ?? last.cursor, sequence: last.sequence }
+        else if (reset) host.cursor = undefined
         host.pending = turns
           .filter(
             (turn) =>
-              !terminal.has(turn.status) || !!this.followed.get(key + ":" + turn.active_variant?.run_public_id)?.gate,
+              !terminal.has(turn.status) ||
+              !!turn.running_variant ||
+              !!this.followed.get(key + ":" + turn.active_variant?.run_public_id)?.gate,
           )
           .map((turn) => turn.public_id)
       })().catch(async (error: unknown) => {
-        if (!(error instanceof APIError && [403, 404, 410].includes(error.status))) throw error
-        this.hosts.delete(key)
-        await this.ended(host.workspace, host.conversation)
+        if (signal.aborted) throw error
+        if (error instanceof APIError && [403, 404, 410].includes(error.status)) {
+          this.hosts.delete(key)
+          await this.ended(host.workspace, host.conversation)
+        } else {
+          this.issue = error instanceof Error ? error.message : "Lifecycle recovery failed."
+        }
       })
     }
-    this.issue = undefined
   }
 
   async ended(workspace: string, conversation: string) {
@@ -128,8 +165,9 @@ export class TurnLifecycle {
   }
 
   private async observe(host: { workspace: string; conversation: string }, turn: Turn, signal: AbortSignal) {
-    if (turn.kind !== "direct_reply" || turn.inherited || turn.reference || !turn.active_variant) return
-    const variant = turn.active_variant
+    if (turn.kind !== "direct_reply" || turn.inherited || turn.reference) return
+    const variant = turn.running_variant ?? turn.active_variant
+    if (!variant) return
     const run = variant.run_public_id
     if (run) {
       const key = host.workspace + ":" + host.conversation + ":" + run
@@ -156,7 +194,12 @@ export class TurnLifecycle {
           )
       }
     }
-    if (!terminal.has(turn.status) || variant.status !== turn.status) return
+    if (
+      !terminal.has(turn.status) ||
+      variant.status !== turn.status ||
+      variant.public_id !== turn.active_variant?.public_id
+    )
+      return
     const identity = [host.workspace, host.conversation, turn.public_id, variant.public_id, turn.status].join(":")
     if (this.settled.has(identity)) return
     this.settled.add(identity)
