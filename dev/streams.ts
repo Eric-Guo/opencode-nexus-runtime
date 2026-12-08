@@ -41,6 +41,7 @@ type Follower = {
   events: { sequence: number; value: JsonObject; bytes: number }[]
   sequence: number
   lastReset: number
+  sealed: boolean
   bytes: number
   touched: number
   attached: boolean
@@ -105,6 +106,7 @@ export class DevelopmentStreams {
         text_length: follower.text.length,
         reasoning: follower.reasoning.text,
         reasoning_length: follower.reasoning.length,
+        sealed: follower.sealed,
       }
     }
     if (!("stream" in input)) throw new Error("Unknown development stream command.")
@@ -124,6 +126,7 @@ export class DevelopmentStreams {
     return {
       events: events.map((event) => event.value),
       lost,
+      sealed: row.sealed,
       ...(lost
         ? {
             reset,
@@ -172,6 +175,7 @@ export class DevelopmentStreams {
       events: [],
       sequence: 0,
       lastReset: 0,
+      sealed: false,
       bytes: 0,
       touched: performance.now(),
       attached: false,
@@ -203,12 +207,20 @@ export class DevelopmentStreams {
         const frame = object(value.frame)
         const payload = object(frame.payload ?? {})
         if (frame.type === "stream_reset") {
+          row.sealed = false
           row.lastReset = row.sequence + 1
           row.text.reset()
           row.reasoning.reset()
         }
         if (frame.type === "text_delta" && typeof payload.text === "string") row.text.accumulate(payload.text)
         if (frame.type === "reasoning_delta" && typeof payload.text === "string") row.reasoning.accumulate(payload.text)
+        if (frame.type === "turn") {
+          const turn = object(frame.turn ?? {})
+          const variant = object(turn.active_variant ?? {})
+          row.sealed = true
+          if (variant.public_id === frame.variant_public_id && typeof variant.content === "string")
+            row.text.replaceOnSettle(variant.content)
+        }
       }
       const bytes = Buffer.byteLength(JSON.stringify(value))
       row.sequence++

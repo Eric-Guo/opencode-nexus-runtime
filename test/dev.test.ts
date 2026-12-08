@@ -547,6 +547,91 @@ for (const verb of ["watch", "follow"])
     expect(calls.at(-1)).toBe("stream.close")
   })
 
+test("follow waits for the hosted transcript tail after terminal status and prints it once", async () => {
+  let polls = 0
+  const output: string[] = []
+  const code = await runDevelopment(["follow", "run", "--reasoning"], {
+    signal: AbortSignal.timeout(2000),
+    command: async ({ action }): Promise<JsonValue> => {
+      if (action === "target") return { workspace: "w", conversation: "c", run: "run", side: false }
+      if (action === "stream.open") return { stream: "s", text: "half an", text_length: 7, reasoning: "thinking" }
+      if (action === "stream.poll") {
+        return {
+          events:
+            ++polls === 1
+              ? []
+              : [
+                  { channel: "transcript", frame: { type: "text_delta", payload: { text: " answer" } } },
+                  {
+                    channel: "transcript",
+                    frame: {
+                      type: "turn",
+                      variant_public_id: "v",
+                      turn: { active_variant: { public_id: "v", content: "half an answer" } },
+                      payload: {},
+                    },
+                  },
+                ],
+        }
+      }
+      if (action === "run") return { status: "completed", tasks: [] }
+      if (action === "run.result") return { status: "completed", output: null }
+      if (action === "stream.close") return null
+      throw new Error(String(action))
+    },
+    write: (value) => output.push(String(value)),
+    error() {},
+  })
+  expect(code).toBe(0)
+  expect(polls).toBe(2)
+  expect(output.join("")).toBe("thinking\nhalf an answer\nstatus: completed\n")
+})
+
+test("follow uses the same branch ancestry for REST tasks and live task frames", async () => {
+  let polls = 0
+  const output: string[] = []
+  const code = await runDevelopment(["follow", "run", "--no-stream"], {
+    signal: AbortSignal.timeout(2000),
+    command: async ({ action }): Promise<JsonValue> => {
+      if (action === "target") return { workspace: "w", conversation: null, run: "run", side: false }
+      if (action === "stream.open") return { stream: "s" }
+      if (action === "stream.poll")
+        return {
+          events:
+            ++polls === 1
+              ? []
+              : [
+                  {
+                    channel: "events",
+                    frame: {
+                      type: "task_status",
+                      payload: { task_key: "r3", status: "running", after: ["r2"] },
+                    },
+                  },
+                ],
+        }
+      if (action === "run")
+        return {
+          status: polls === 1 ? "running" : "completed",
+          tasks: [
+            { key: "r1t0", status: "completed" },
+            { key: "r1t0-model-1", status: "completed", after: ["r1t0"] },
+            { key: "r2", status: "running", after: ["r1t0-model-1"] },
+            { key: "r1", status: "waiting", after: ["r1t0", "r1t0-model-1", "r2"], waiting_on: ["r2"] },
+          ],
+        }
+      if (action === "stream.close") return null
+      throw new Error(String(action))
+    },
+    write: (value) => output.push(String(value)),
+    error() {},
+  })
+  expect(code).toBe(0)
+  expect(output.join("")).toContain("    running  r2  (r1t0)\n")
+  expect(output.join("")).toContain("    running  r3  (r1t0)\n")
+  expect(output.join("")).toContain("waiting  r1  waiting_on: r2\n")
+})
+
 for (const verb of ["watch", "follow"])
   test(verb + " marks discarded output once and reports the selected turn's outcome", async () => {
     const frame = (type: string, text = "") => ({ channel: "transcript", frame: { type, payload: { text } } })

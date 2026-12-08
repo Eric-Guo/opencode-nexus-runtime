@@ -73,6 +73,8 @@ test("the real development extension preserves SDK methods, live iterators, iden
       if (url.pathname.endsWith("/profile/agents")) return Response.json({ agents: [] })
       if (url.pathname.endsWith("/conversations"))
         return Response.json({ conversations: [], pagination: { next_after: null } })
+      if (url.pathname.endsWith("/conversations/side/events"))
+        return Response.json({ events: [], pagination: { next_after: null, watermark: 0 } })
       if (url.pathname.endsWith("/conversations/side/turns"))
         return Response.json({
           turns: [
@@ -130,6 +132,54 @@ test("the real development extension preserves SDK methods, live iterators, iden
             message: { event: { type: "text_delta", run_public_id: "run", text: "Worker transcript" } },
           }),
         )
+        socket.send(
+          JSON.stringify({
+            identifier: command.identifier,
+            message: {
+              event: {
+                type: "turn",
+                turn_public_id: "turn",
+                variant_public_id: "other-variant",
+                run_public_id: "other",
+                turn: turnFixture(1, {
+                  public_id: "turn",
+                  kind: "direct_reply",
+                  active_variant: {
+                    public_id: "other-variant",
+                    source: "original",
+                    status: "completed",
+                    run_public_id: "other",
+                    content: "Foreign seal",
+                  },
+                }),
+              },
+            },
+          }),
+        )
+        socket.send(
+          JSON.stringify({
+            identifier: command.identifier,
+            message: {
+              event: {
+                type: "turn",
+                turn_public_id: "turn",
+                variant_public_id: "variant",
+                run_public_id: "run",
+                turn: turnFixture(1, {
+                  public_id: "turn",
+                  kind: "direct_reply",
+                  active_variant: {
+                    public_id: "variant",
+                    source: "original",
+                    status: "completed",
+                    run_public_id: "run",
+                    content: "Worker transcript sealed",
+                  },
+                }),
+              },
+            },
+          }),
+        )
         subscribed.resolve()
         if (++connections.subscribed === 2) subscribedAgain.resolve()
       },
@@ -176,17 +226,17 @@ test("the real development extension preserves SDK methods, live iterators, iden
     await subscribed.promise
     const frames: Schema.MutableJson[] = []
     const deadline = performance.now() + 5000
-    while (performance.now() < deadline && !JSON.stringify(frames).includes("Worker transcript")) {
+    while (performance.now() < deadline && !JSON.stringify(frames).includes("Worker transcript sealed")) {
       const page = object(await manager.command("dev", { action: "stream.poll", stream: opened.stream }))
       frames.push(...Schema.decodeUnknownSync(Schema.Array(Schema.MutableJson))(page.events))
-      if (!JSON.stringify(frames).includes("Worker transcript"))
+      if (!JSON.stringify(frames).includes("Worker transcript sealed"))
         await new Promise<void>((resolve) => setImmediate(resolve))
     }
     expect(JSON.stringify(frames)).toContain("Worker transcript")
     expect(JSON.stringify(frames)).not.toContain("Foreign")
     await manager.command("dev", { action: "stream.attach", run: "run" })
     const joined = object(await manager.command("dev", { action: "stream.open", run: "run" }))
-    expect(joined.text).toBe("Worker transcript")
+    expect(joined).toMatchObject({ text: "Worker transcript sealed", sealed: true })
     await manager.command("dev", { action: "stream.close", stream: opened.stream })
     expect(await manager.command("dev", { action: "stream.followers" })).toMatchObject([{ run: "run", attached: true }])
     await manager.emit("host.ended", { workspace: "workspace", conversation: "conversation" })

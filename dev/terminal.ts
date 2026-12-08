@@ -1270,6 +1270,9 @@ async function followDevelopment(
     terminal.command(clean({ action, addressed: true, ...fields }))
   const deadline = parsed.number("timeout")
   const state: { stream?: string; execution?: string; turn?: string | null } = {}
+  const dependencies = new Map<string, string[]>()
+  let transcriptSealed = false
+  let transcriptGrace: number | undefined
   let printed = false
   let midLine: "text" | "reasoning" | undefined
   const breakLine = () => {
@@ -1352,10 +1355,14 @@ async function followDevelopment(
         }
         state.turn = target.turn
         state.execution = execution
+        transcriptSealed = opened.sealed === true
+        transcriptGrace = undefined
         snapshot(opened)
         seen.clear()
+        dependencies.clear()
       }
       const events = object(await call("stream.poll", { stream: state.stream }))
+      const liveTasks: JsonObject[] = []
       const lost = Number(events.lost ?? 0) > 0
       if (lost) {
         terminal.error(`Live stream skipped ${events.lost} buffered events. Restoring transcript snapshot.\n`)
@@ -1405,8 +1412,28 @@ async function followDevelopment(
         )
           continue
         if (event.channel === "transcript" && frame.type === "stream_reset") {
+          transcriptSealed = false
           reset()
           continue
+        }
+        if (event.channel === "transcript" && frame.type === "turn") {
+          transcriptSealed = true
+          const variant = object(object(frame.turn ?? {}).active_variant ?? {})
+          if (variant.public_id === frame.variant_public_id && typeof variant.content === "string")
+            partial(variant.content, "text")
+          if (!parsed.values.json) continue
+        }
+        if (
+          event.channel === "events" &&
+          frame.type === "task_status" &&
+          !parsed.values.json &&
+          parsed.verb === "follow"
+        ) {
+          const task = object(payload)
+          if (typeof task.task_key === "string" && typeof task.status === "string") {
+            liveTasks.push({ ...task, key: task.task_key })
+            continue
+          }
         }
         if (event.channel === "transcript" && typeof payload.text === "string") {
           if (frame.type === "text_delta") partial(payload.text, "text", true)
@@ -1418,6 +1445,7 @@ async function followDevelopment(
           terminal.write(parsed.values.json ? JSON.stringify(frame) + "\n" : formatDevelopment(frame))
         }
       }
+      if (typeof events.sealed === "boolean") transcriptSealed = events.sealed
       if (!target.run) {
         if (["completed", "canceled", "failed", "timed_out"].includes(target.status ?? "")) {
           if (typeof target.content === "string") partial(target.content, "text")
@@ -1430,18 +1458,31 @@ async function followDevelopment(
       }
       const info = object(await call("run", { run: target.run, follow: true }))
       const tasks = Schema.decodeUnknownSync(Schema.Array(ObjectValue))(info.tasks ?? [])
+      const liveKeys = new Set(liveTasks.map((task) => task.key))
+      const currentTasks = new Map(tasks.map((task) => [task.key, task]))
+      const taskRows = [
+        ...tasks.filter((task) => !liveKeys.has(task.key)),
+        ...liveTasks.map((task) => {
+          const current = currentTasks.get(task.key)
+          return current?.status === task.status ? { ...current, ...task } : task
+        }),
+      ]
+      for (const task of [...tasks, ...liveTasks]) {
+        if (Array.isArray(task.after) && task.after.length) dependencies.set(String(task.key), task.after.map(String))
+      }
 
-      for (const task of tasks) {
-        const signature = JSON.stringify(task)
+      for (const task of taskRows) {
         const key = String(task.key)
+        const branch = taskBranch(key, dependencies)
+        const waiting =
+          Array.isArray(task.waiting_on) && task.waiting_on.length ? "  waiting_on: " + task.waiting_on.join(", ") : ""
+        const signature = parsed.values.json
+          ? JSON.stringify(task)
+          : `${branch ? "    " : ""}${task.status}  ${key}${branch ? "  (" + branch + ")" : ""}${task.tool_name ? "  " + (mcpTaskLabel(task) ?? task.tool_name) : ""}${waiting}${task.error ? "  " + JSON.stringify(task.error) : ""}`
         if (seen.get(key) === signature) continue
         seen.set(key, signature)
         breakLine()
-        terminal.write(
-          parsed.values.json
-            ? JSON.stringify(task) + "\n"
-            : `${task.status}  ${key}${task.tool_name ? "  " + (mcpTaskLabel(task) ?? task.tool_name) : ""}${task.error ? "  " + JSON.stringify(task.error) : ""}\n`,
-        )
+        terminal.write(signature + "\n")
         const hint = heldTaskHint(task)
         if (hint) terminal.error(hint + "\n")
         if (["awaiting_input", "needs_approval"].includes(String(task.status))) {
@@ -1471,9 +1512,13 @@ async function followDevelopment(
           terminal.write(parsed.values.json ? signature + "\n" : render(row))
         }
       }
-      if (parsed.values.stream !== false) {
+      let durableText = false
+      if (parsed.values.stream !== false && !transcriptSealed) {
         const result = object(await call("run.result", { run: target.run }))
-        if (typeof result.output === "string") partial(result.output, "text")
+        if (typeof result.output === "string") {
+          durableText = true
+          partial(result.output, "text")
+        }
       }
       const turnStatus = object(info.turn ?? {}).status
       const status = ["completed", "failed", "canceled", "timed_out"].includes(String(turnStatus))
@@ -1490,6 +1535,24 @@ async function followDevelopment(
           const next = Schema.decodeUnknownSync(Target)(await call("target", { host: target.conversation }))
           if ((next.run ?? next.variant) && (next.run ?? next.variant) !== execution) {
             target = next
+            continue
+          }
+        }
+        const hosted = !!target.conversation || !!object(info.turn ?? {}).conversation_public_id
+        const liveOutput = parsed.values.stream !== false || parsed.values.reasoning
+        if (
+          parsed.verb === "follow" &&
+          hosted &&
+          liveOutput &&
+          status !== "needs_attention" &&
+          !transcriptSealed &&
+          !durableText
+        ) {
+          transcriptGrace ??= performance.now() + 5000
+          const remaining = transcriptGrace - performance.now()
+          const budget = deadline === undefined ? Infinity : deadline * 1000 - (performance.now() - started)
+          if (remaining > 0 && budget > 0) {
+            await wait(Math.min(100, remaining))
             continue
           }
         }
@@ -1519,6 +1582,17 @@ async function followDevelopment(
     return 130
   } finally {
     if (state.stream) await call("stream.close", { stream: state.stream }).catch(() => {})
+  }
+}
+
+function taskBranch(key: string, dependencies: Map<string, string[]>) {
+  const visited = new Set<string>()
+  let current: string | undefined = key
+  while (current && !visited.has(current)) {
+    const call = /^(r\d+t\d+)-(?:model|ask|spawn)-1$/.exec(current)?.[1]
+    if (call) return call
+    visited.add(current)
+    current = dependencies.get(current)?.[0]
   }
 }
 
