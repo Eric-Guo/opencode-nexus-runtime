@@ -14,7 +14,7 @@ export async function telegramWorkers(
 ) {
   const state = await document.read()
   if (!state) return
-  const parents = [...state.work.filter((work) => !work.worker), ...(state.jobs ?? [])]
+  const parents = [...state.work.filter((work) => !work.worker && !work.report), ...(state.jobs ?? [])]
   const roots = [...new Map(parents.map((row) => [row.target.conversation, row.target])).values()]
   for (const root of roots) {
     const chat = application.client.workspace(root.workspace).conversation(root.conversation)
@@ -44,7 +44,7 @@ export async function telegramWorkers(
       }
       const owner =
         turn.sender_run_public_id &&
-        state.work.find((work) => work.execution?.run_public_id === turn.sender_run_public_id)
+        state.work.find((work) => isParent(work, root) && work.execution?.run_public_id === turn.sender_run_public_id)
       if (!owner) continue
       await document.change((state) => ({
         ...state!,
@@ -69,10 +69,10 @@ export async function telegramWorkers(
       const registered = (await document.read())!.work.find((row) => row.input === turn.input_public_id)!
       if (bind && !registered.answerer) await bind(registered, turn.answering_user_public_id)
     }
-    const cursor = state.history?.[root.conversation] ?? { position: 0, pending: [] }
-    const page = await chat.turns.list({ after_position: cursor.position, limit: 100 }, { signal })
+    const cursor = state.history?.[root.conversation]
+    const page = await chat.turns.list({ after_position: cursor?.position ?? undefined, limit: 100 }, { signal })
     const pending = await Promise.all(
-      cursor.pending.map((id) =>
+      (cursor?.pending ?? []).map((id) =>
         chat.turns.fetch(id, undefined, { signal }).catch((error: unknown) => {
           if (error instanceof APIError && [403, 404, 410].includes(error.status)) return null
           throw error
@@ -84,60 +84,75 @@ export async function telegramWorkers(
         [...pending.filter((row) => row !== null), ...page.items].map((turn) => [turn.public_id, turn]),
       ).values(),
     ]
+    const unsettled: string[] = []
     for (const turn of turns.filter((turn) => !turn.inherited && turn.callback_sources.length)) {
-      for (const source of turn.callback_sources) {
-        const saved = (await document.read())!
-        const owner =
-          saved.work.find(
-            (work) => source.sender_run_public_id && work.execution?.run_public_id === source.sender_run_public_id,
-          ) ??
-          saved.work.find(
-            (work) =>
-              work.target.conversation === root.conversation &&
-              work.speaker === source.result.requester_speaker_public_id,
-          )
+      const saved = (await document.read())!
+      const sources = turn.callback_sources.map((source) => {
+        const speaker = source.result.requester_speaker_public_id
+        const original = source.sender_run_public_id
+          ? saved.work.find(
+              (work) =>
+                isParent(work, root) &&
+                work.speaker === speaker &&
+                work.execution?.run_public_id === source.sender_run_public_id,
+            )
+          : undefined
         const existing = saved.work.find((work) => work.input === source.result.input_public_id)
-        if (!owner && !existing) continue
-        if (existing?.canonical) continue
-        const work = existing ?? {
-          ...owner!,
+        const waiting =
+          !!source.sender_run_public_id &&
+          !original &&
+          (saved.work.some(
+            (work) =>
+              isParent(work, root) && work.speaker === speaker && !work.terminal && !work.execution?.run_public_id,
+          ) ||
+            saved.batches.some(
+              (batch) => sameTarget(batch.target, root) && batch.speaker === speaker && batch.submission,
+            ))
+        const owner =
+          original ??
+          existing ??
+          (!source.sender_run_public_id
+            ? sameDestination(parents.filter((row) => sameTarget(row.target, root) && row.speaker === speaker))
+            : undefined)
+        return { source, existing, original, owner, waiting }
+      })
+      for (const { source, existing, owner } of sources) {
+        if (!owner) continue
+        const work: TelegramWork = existing ?? {
           id: "worker:" + source.result.input_public_id,
           target: { workspace: root.workspace, conversation: source.result.conversation_public_id },
           input: source.result.input_public_id,
+          route: owner.route,
+          requester: owner.requester,
+          speaker: owner.speaker,
           source: [],
+          voice: false,
           worker: true,
         }
-        const canonical = {
+        const canonical = existing?.canonical ?? {
           turn_public_id: source.result.turn_public_id,
           variant_public_id: source.result.variant_public_id,
           run_public_id: source.result.run_public_id,
         }
-        await document.change((state) => ({
-          ...state!,
-          work: existing
-            ? state!.work.map((row) => (row.input === work.input ? { ...row, canonical, terminal: false } : row))
-            : [
-                ...state!.work,
-                {
-                  id: work.id,
-                  route: work.route,
-                  target: work.target,
-                  requester: work.requester,
-                  speaker: work.speaker,
-                  source: [],
-                  input: work.input,
-                  voice: false,
-                  worker: true,
-                  canonical,
-                  terminal: false,
-                },
-              ],
-        }))
+        if (!existing?.canonical)
+          await document.change((state) => ({
+            ...state!,
+            work: state!.work.some((row) => row.input === work.input)
+              ? state!.work.map((row) =>
+                  row.input === work.input && !row.canonical ? { ...row, canonical, terminal: false } : row,
+                )
+              : [...state!.work, { ...work, canonical, terminal: false }],
+          }))
         if (bind && !work.answerer) {
           const child = await application.client
             .workspace(work.target.workspace)
             .conversation(work.target.conversation)
             .turns.fetch(canonical.turn_public_id, { include_hidden: true }, { signal })
+            .catch((error: unknown) => {
+              if (error instanceof APIError && [403, 404, 410].includes(error.status)) return null
+              throw error
+            })
+          if (!child) continue
           await bind(
             (await document.read())!.work.find((row) => row.input === work.input)!,
             child.answering_user_public_id,
@@ -145,23 +160,30 @@ export async function telegramWorkers(
         }
       }
       const variant = turn.active_variant
-      if (!variant || variant.status !== "completed") continue
-      const actors = [...new Set(turn.callback_sources.map((row) => row.result.requester_speaker_public_id))]
-      const owner =
-        actors.length === 1
-          ? parents.find((row) => row.target.conversation === root.conversation && row.speaker === actors[0])
+      if (sources.some((row) => row.waiting) || !variant || ["pending", "running"].includes(variant.status)) {
+        unsettled.push(turn.public_id)
+        continue
+      }
+      if (variant.status !== "completed") continue
+      const owner = sameDestination(sources.flatMap((row) => (row.owner ? [row.owner] : [])))
+      if (!owner || sources.some((row) => !row.owner)) continue
+      // A batched report may cover several requests in the same room without belonging to any one message.
+      const original = sources[0].original
+      const sourceInput =
+        original && sources.every((row) => row.original?.input === original.input)
+          ? (original.source_input ?? (original.report ? undefined : original.input))
           : undefined
-      if (!owner) continue
       const report: TelegramWork = {
         id: "report:" + turn.public_id + ":" + variant.public_id,
         route: owner.route,
-        target: owner.target,
+        target: root,
         requester: owner.requester,
         speaker: owner.speaker,
         source: [],
         input: turn.input_public_id ?? "turn:" + turn.public_id,
         voice: false,
         report: true,
+        ...(sourceInput ? { source_input: sourceInput } : {}),
         terminal: true,
         execution: {
           turn_public_id: turn.public_id,
@@ -169,8 +191,8 @@ export async function telegramWorkers(
           run_public_id: variant.run_public_id,
         },
       }
-      const saved = (await document.read())!
-      if (saved.work.some((work) => work.id === report.id)) continue
+      const current = (await document.read())!
+      if (current.work.some((work) => work.id === report.id)) continue
       const files = await publishedArtifacts(
         application.client,
         root.workspace,
@@ -178,27 +200,28 @@ export async function telegramWorkers(
           run: variant.run_public_id,
           results: turn.callback_sources
             .filter(
-              (source) => !saved.work.some((row) => row.input === source.result.input_public_id && row.result_route),
+              (source) => !current.work.some((row) => row.input === source.result.input_public_id && row.result_route),
             )
             .map((source) => source.result),
         },
         signal,
       )
-      await document.change((state) => ({
-        ...state!,
-        work: state!.work.some((work) => work.id === report.id) ? state!.work : [...state!.work, report],
-        deliveries: appendResult(state!.deliveries, report, variant, files),
-      }))
+      await document.change((state) => {
+        if (state!.work.some((work) => work.id === report.id)) return state!
+        return {
+          ...state!,
+          work: [...state!.work, report],
+          deliveries: appendResult(state!.deliveries, report, variant, files),
+        }
+      })
     }
     await document.change((state) => ({
       ...state!,
       history: {
         ...state!.history,
         [root.conversation]: {
-          position: Math.max(cursor.position, ...page.items.map((turn) => turn.position)),
-          pending: turns
-            .filter((turn) => turn.callback_sources.length && turn.active_variant?.status !== "completed")
-            .map((turn) => turn.public_id),
+          position: page.items.at(-1)?.position ?? cursor?.position ?? null,
+          pending: unsettled,
         },
       },
     }))
@@ -237,6 +260,31 @@ export async function telegramWorkers(
       deliveries: appendResult(state!.deliveries, work, result.variant, files),
     }))
   }
+}
+
+function sameTarget(left: TelegramWork["target"], right: TelegramWork["target"]) {
+  return left.workspace === right.workspace && left.conversation === right.conversation
+}
+
+function isParent(work: TelegramWork, root: TelegramWork["target"]) {
+  return !work.worker && sameTarget(work.target, root)
+}
+
+function sameDestination<T extends Pick<TelegramWork, "route" | "requester" | "speaker">>(rows: T[]) {
+  const first = rows[0]
+  if (
+    first &&
+    rows.every(
+      (row) =>
+        row.speaker === first.speaker &&
+        row.requester === first.requester &&
+        row.route.connection === first.route.connection &&
+        row.route.chat === first.route.chat &&
+        row.route.topic === first.route.topic &&
+        row.route.group === first.route.group,
+    )
+  )
+    return first
 }
 
 function appendResult(

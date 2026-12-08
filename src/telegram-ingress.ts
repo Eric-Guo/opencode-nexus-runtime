@@ -852,7 +852,7 @@ export class TelegramIngress {
       return
     }
     const referenced = reply?.input
-      ? state.work.find((row) => row.input === reply.input)
+      ? deliveryWork(state.work, reply.input)
       : state.work.find((row) => sameRoute(row.route, route) && row.source.includes(update.reply ?? -1))
     if (referenced && !owner && referenced.requester !== update.requester && !update.mentions(identity)) {
       await finish(
@@ -1591,7 +1591,7 @@ export class TelegramIngress {
       return
     }
     const source = (await document.read())!
-    const request = source.work.find((work) => work.input === delivery.input)
+    const request = deliveryWork(source.work, delivery.input)
     const original = request?.route ?? delivery.route
     const reply =
       request?.source[0] && !delivery.route.destination_bot && sameRoute(original, delivery.route)
@@ -2246,7 +2246,7 @@ export class TelegramIngress {
       const work = named
         ? state.work.find((row) => row.input === named)
         : reply?.input
-          ? state.work.find((row) => row.input === reply.input)
+          ? deliveryWork(state.work, reply.input)
           : update.reply !== undefined
             ? state.work.find((row) => sameRoute(row.route, route) && row.source.includes(update.reply!))
             : state.work.findLast((row) => !row.schedule && row.requester === update.requester)
@@ -2361,6 +2361,7 @@ export class TelegramIngress {
         update.reply &&
         state.batches.find(
           (row) =>
+            sameRoute(row.route, route) &&
             row.sources.some((source) => source.message === update.reply) &&
             (owner || row.requester === update.requester),
         )
@@ -2390,9 +2391,9 @@ export class TelegramIngress {
       const work = argument
         ? choices.find((row) => row.input === argument)
         : reply?.input
-          ? choices.find((row) => row.input === reply.input)
+          ? deliveryWork(choices, reply.input)
           : update.reply
-            ? choices.find((row) => row.source.includes(update.reply!))
+            ? choices.find((row) => sameRoute(row.route, route) && row.source.includes(update.reply!))
             : choices.length === 1
               ? choices[0]
               : undefined
@@ -2594,6 +2595,11 @@ function key(...parts: (string | number)[]) {
 }
 function bindingRoute(binding: TelegramBinding) {
   return { connection: binding.connection_public_id!, chat: binding.target!.chat_id, topic: binding.target!.topic_id }
+}
+
+function deliveryWork(rows: TelegramState["work"], input: string | undefined) {
+  const work = rows.find((row) => row.input === input)
+  return work?.source_input ? rows.find((row) => row.input === work.source_input) : work
 }
 
 function sameRoute(a: TelegramDelivery["route"], b: TelegramDelivery["route"]) {

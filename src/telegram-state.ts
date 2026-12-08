@@ -69,6 +69,7 @@ export const TelegramWork = Schema.Struct({
   delivery_error: Schema.optional(Schema.String),
   candidate: Schema.optional(Schema.Boolean),
   report: Schema.optional(Schema.Boolean),
+  source_input: Schema.optional(Schema.String),
   execution: Schema.optional(
     Schema.Struct({
       turn_public_id: Schema.String,
@@ -196,7 +197,10 @@ export const TelegramState = Schema.Struct({
     Schema.Record(Schema.String, Schema.Struct({ target: Locator, inputs: Schema.Array(Schema.String) })),
   ),
   history: Schema.optional(
-    Schema.Record(Schema.String, Schema.Struct({ position: Schema.Int, pending: Schema.Array(Schema.String) })),
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({ position: Schema.NullOr(Schema.Int), pending: Schema.Array(Schema.String) }),
+    ),
   ),
   sessions: Schema.optional(
     Schema.Record(

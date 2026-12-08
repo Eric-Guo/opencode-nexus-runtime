@@ -22,20 +22,59 @@ const variant = {
 }
 const now = 1700000000000
 
-for (const scenario of ["delivery", "revocation", "busy child"] as const)
+for (const scenario of ["delivery", "revocation", "busy child", "callback attribution"] as const)
   test(
-    scenario === "busy child"
-      ? "Telegram discovers successive busy child inputs and keeps the canonical destination across regeneration"
-      : "Telegram peer-Bot delivery retains source receipts " +
+    scenario === "callback attribution"
+      ? "Telegram keeps a paged parent report on the second request across restart and late materialization"
+      : scenario === "busy child"
+        ? "Telegram discovers successive busy child inputs and keeps the canonical destination across regeneration"
+        : "Telegram peer-Bot delivery retains source receipts " +
           (scenario === "revocation" ? "and refuses revoked target access" : "and the peer's transport identity"),
     async () => {
       const revoke = scenario === "revocation"
       const discover = scenario === "busy child"
+      const attributed = scenario === "callback attribution"
       const sent: { peer: boolean; text: string }[] = []
-      const state = { rateLimit: revoke, busy: discover, next: false, regenerated: false }
+      const state = {
+        rateLimit: revoke,
+        busy: discover,
+        next: false,
+        regenerated: false,
+        materialized: false,
+        workerReadUnavailable: attributed,
+      }
       const canonicalReads: string[] = []
+      const historyPages: (string | null)[] = []
+      const stops: string[] = []
+      const sentReplies: unknown[] = []
+      let reportMessage = 0
+      const parentRun = attributed ? "second-run" : "root-run"
+      const callbackSources = [
+        {
+          input_public_id: "callback",
+          origin: "background",
+          sender_conversation_public_id: "child",
+          sender_run_public_id: parentRun,
+          sender_task_key: "spawn",
+          result: {
+            conversation_public_id: "child",
+            input_public_id: "worker-input",
+            turn_public_id: "worker-turn",
+            variant_public_id: "worker-variant",
+            run_public_id: "worker-run",
+            requester_speaker_public_id: "speaker",
+            status: "completed",
+          },
+        },
+      ]
+      const secondExecution = {
+        turn_public_id: "second-turn",
+        variant_public_id: "second-variant",
+        run_public_id: "second-run",
+      }
       const service = storeFixture(async (request) => {
-        const path = new URL(request.url).pathname
+        const url = new URL(request.url)
+        const path = url.pathname
         if (path.endsWith("/getMe"))
           return Response.json({
             ok: true,
@@ -71,6 +110,10 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
             return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 })
           }
           sent.push({ peer: other, text: String(body.text) })
+          if (body.text === "Parent report") {
+            reportMessage = 100 + sent.length
+            sentReplies.push(body.reply_parameters)
+          }
           return Response.json({ ok: true, result: { message_id: 100 + sent.length } })
         }
         if (path.endsWith("/children"))
@@ -88,8 +131,31 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
           })
         if (path.endsWith("/events"))
           return Response.json({ events: [], pagination: { next_after: null, watermark: 0 } })
+        if (path.endsWith("/inputs/second-input/materialization"))
+          return state.materialized
+            ? Response.json({ materialization: { input_public_id: "second-input", ...secondExecution } })
+            : Response.json({ error: { code: "not_found" } }, { status: 404 })
+        if (path.endsWith("/turns/second-turn/variants"))
+          return Response.json({
+            turn: { public_id: "second-turn", inherited: false },
+            variants: [{ ...variant, public_id: "second-variant", run_public_id: "second-run", content: "" }],
+          })
+        if (path.endsWith("/turns/second-turn"))
+          return Response.json({
+            turn: turnFixture(8, {
+              public_id: "second-turn",
+              active_variant: { ...variant, public_id: "second-variant", run_public_id: "second-run", content: "" },
+            }),
+          })
+        if (path.endsWith("/stop")) {
+          const run = path.split("/").at(-2)!
+          stops.push(run)
+          return Response.json({ run: { public_id: run, status: "canceled" } })
+        }
         if (path.endsWith("/conversations/child"))
           return Response.json({ conversation: conversationFixture({ public_id: "child" }) })
+        if (path.endsWith("/conversations/parent"))
+          return Response.json({ conversation: conversationFixture({ public_id: "parent" }) })
         if (path.endsWith("/turns/worker-turn/variants/worker-variant")) {
           canonicalReads.push(path)
           return Response.json({ turn: { public_id: "worker-turn", inherited: false }, variant })
@@ -106,7 +172,11 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
               answering_user_public_id: peer,
             }),
           })
-        if (path.endsWith("/turns/worker-turn"))
+        if (path.endsWith("/turns/worker-turn")) {
+          if (state.workerReadUnavailable) {
+            state.workerReadUnavailable = false
+            return Response.json({ error: { code: "unavailable" } }, { status: 503 })
+          }
           return Response.json({
             turn: {
               public_id: "worker-turn",
@@ -125,6 +195,7 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
                 : variant,
             },
           })
+        }
         if (path.endsWith("/turns/report-turn"))
           return Response.json({
             turn: {
@@ -137,6 +208,7 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
               visibility: "visible",
               created_at: new Date(now).toISOString(),
               answering_user_public_id: source,
+              callback_sources: callbackSources,
               active_variant: {
                 ...variant,
                 public_id: "report-variant",
@@ -145,7 +217,16 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
               },
             },
           })
-        if (path.endsWith("/turns"))
+        if (path.endsWith("/turns")) {
+          const after = url.searchParams.get("after_position")
+          if (attributed && path.includes("/parent/")) historyPages.push(after)
+          if (attributed && after === null)
+            return Response.json({
+              turns: Array.from({ length: 100 }, (_, i) => turnFixture(i)),
+              pagination: { before_position: 0, after_position: 99 },
+            })
+          if (attributed && Number(after) >= 100)
+            return Response.json({ turns: [], pagination: { before_position: null, after_position: null } })
           return Response.json({
             turns: state.busy
               ? []
@@ -153,7 +234,7 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
                   {
                     public_id: "report-turn",
                     input_public_id: "report-input",
-                    position: 9,
+                    position: attributed ? 100 : 9,
                     kind: "callback",
                     role: "assistant",
                     status: "completed",
@@ -161,24 +242,7 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
                     inherited: false,
                     created_at: "2026-01-01T00:00:00Z",
                     answering_user_public_id: source,
-                    callback_sources: [
-                      {
-                        input_public_id: "callback",
-                        origin: "background",
-                        sender_conversation_public_id: "parent",
-                        sender_run_public_id: "root-run",
-                        sender_task_key: "spawn",
-                        result: {
-                          conversation_public_id: "child",
-                          input_public_id: "worker-input",
-                          turn_public_id: "worker-turn",
-                          variant_public_id: "worker-variant",
-                          run_public_id: "worker-run",
-                          requester_speaker_public_id: "speaker",
-                          status: "completed",
-                        },
-                      },
-                    ],
+                    callback_sources: callbackSources,
                     active_variant: {
                       ...variant,
                       public_id: "report-variant",
@@ -189,7 +253,8 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
                 ],
             pagination: { before_position: null, after_position: null },
           })
-        if (path.endsWith("/runs/report-run") || path.endsWith("/runs/worker-run"))
+        }
+        if (["report-run", "worker-run", "second-run"].some((run) => path.endsWith("/runs/" + run)))
           return Response.json({ run: { public_id: path.split("/").at(-1), status: "completed" } })
       })
       const seed = (bot: string, value: TelegramState) => {
@@ -221,6 +286,20 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
             terminal: true,
             execution: { turn_public_id: "root-turn", variant_public_id: "root-variant", run_public_id: "root-run" },
           },
+          ...(attributed
+            ? [
+                {
+                  id: "second",
+                  route,
+                  target,
+                  requester: "20",
+                  speaker: "speaker",
+                  source: [2],
+                  input: "second-input",
+                  voice: false,
+                },
+              ]
+            : []),
         ],
       })
       const peerID = seed(peer, {
@@ -290,6 +369,40 @@ for (const scenario of ["delivery", "revocation", "busy child"] as const)
         const ingress = open()
         await ingress.identity(peerConnection)
         await ingress.tick(sourceConnection, now)
+        if (attributed) {
+          await open().tick(sourceConnection, now + 3000)
+          expect(historyPages).toEqual([null, "99"])
+          expect(sent).toEqual([])
+          expect(Schema.decodeUnknownSync(TelegramState)(service.entries.get(sourceID)!.value).history?.parent).toEqual(
+            { position: 100, pending: ["report-turn"] },
+          )
+
+          state.materialized = true
+          await expect(open().tick(sourceConnection, now + 6000)).rejects.toThrow()
+          await open().tick(sourceConnection, now + 9000)
+          await open().tick(sourceConnection, now + 9001)
+          expect(sentReplies).toEqual([{ message_id: 2, allow_sending_without_reply: true }])
+          for (const [index, message] of [reportMessage, 2].entries()) {
+            await open().ingest(
+              sourceConnection,
+              {
+                update_id: 10 + index,
+                message: {
+                  message_id: 10 + index,
+                  date: now / 1000,
+                  from: { id: 20, is_bot: false },
+                  text: "/stop",
+                  chat: { id: -100, type: "supergroup" },
+                  is_topic_message: true,
+                  message_thread_id: 5,
+                  reply_to_message: { message_id: message },
+                },
+              },
+              now + 10000,
+            )
+          }
+          expect(stops).toEqual(["second-run", "second-run"])
+        }
         if (discover) {
           const workers = () =>
             Schema.decodeUnknownSync(TelegramState)(service.entries.get(sourceID)!.value).work.filter(
