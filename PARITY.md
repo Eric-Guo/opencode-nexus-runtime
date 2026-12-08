@@ -1,7 +1,7 @@
 # Rho behavioral correspondence
 
 Reference: `agents/rho` in Cybros revision
-`357ca2a3b93a91f0438a68558f8499f065da24e5`. Paths in the first column are relative
+`1086fd4edd2930d1ce6fcb8a590bfb3156cc4f28`. Paths in the first column are relative
 to that directory. Implementation and test paths are relative to this package.
 The reference checkout is used for development review only; production and CI
 need neither that checkout nor Ruby.
@@ -11,9 +11,33 @@ reshape since `0d98aa07776db6d38ca5d8bcaf4e10f80c39ed04`: `rho-t3` was removed,
 and `rho` gained Channels, Inbox, Routines, Skill drafts and the Superagent Ops
 routes. The ten executable non-WebUI packages have TypeScript owners and contract
 tests in the [reference contract anchors](#reference-contract-anchors). The latest
-review is the [December 7 behavioral audit](#behavioral-audit-december-7-2026). The
+review is the [December 8 recovery audit](#recovery-audit-december-8-2026). The
 [WebUI parity ledger](../nexus-ui/docs/rho-webui-parity.md) tracks `rho-webui` in
 `packages/nexus-ui`.
+
+## Recovery audit, December 8, 2026
+
+OpenCode `ce276b4b0937`, runtime `c070418e9c27` and viewer `94bceeb8571d` were the starting revisions. The Rho and TypeScript SDK trees at Cybros `1086fd4edd29` match the December 7 reference.
+
+| Reference behavior | TypeScript owner and regression |
+| --- | --- |
+| Rho follows a new execution at an existing turn position. | `TurnLifecycle` combines bounded conversation events with turn reads. The no-gate fixture previously saw only the first run. The replacement is followed while running and settled when active. Duplicate events, cursor recovery and other accessible hosts are covered in `test/lifecycle.test.ts`. |
+| A worker can resolve the model requested for its assignment. | The default execution instructions direct workers to granted `models_list` discovery and ask for an exact reference when discovery is unavailable. Preset compilation tests cover both tool selections. |
+| Telegram retains the source request of a supplementary report. | `telegram-workers.ts` correlates the sender run with the original input. `telegram-ingress.ts` uses that link for the Telegram reply and its controls. `test/telegram-cross-bot.test.ts` covers competing requests, a delayed materialization, restart and an explicitly routed child result. |
+| A live development reader receives the end of its addressed transcript and sees task branches. | `dev/streams.ts` and `dev/terminal.ts` track transcript settlement and task dependencies. The terminal-status-first fixture previously printed only the beginning of the answer. The CLI and worker tests cover the delayed tail, the bounded five-second wait and branch ancestry. |
+| Concurrent standalone browser runs retain a shared browser context through driver replacement. | `BrowserSession` coordinates retirement and publication of the replacement. The Chromium regression in `test/browser.test.ts` checks distinct run tabs, one shared driver and shutdown of every driver. The old implementation left a replacement process running in five consecutive probes. |
+
+The ten current runtime packages retain their [TypeScript owners and reference anchors](#reference-contract-anchors). Code Mode, MCP, terminal, approval and signal delivery continue through their established OpenCode and Nexus owners. The [viewer audit](../nexus-ui/docs/rho-webui-parity.md#conversation-recovery-and-dock-december-8-2026) covers `rho-webui`.
+
+**Reference and package checks.** The 63 Ruby anchor invocations passed 889 runs and 5,942 assertions. Three additional invocations covered kernel regeneration, Telegram task routing and standalone browser recovery with 45 runs and 212 assertions. The reference WebUI passed 459 JavaScript tests and the environment terminal passed 16. Chromium-enabled runtime conformance passed 596 tests on macOS. Its single platform-specific skip, the raw filename case, passed on Linux x64 with Bun 1.4.4.
+
+Both runtime typechecks, the package build and pack, the four CLI Nexus tests, the Server Nexus test and the root check passed. The root reported 46 successful typecheck tasks and lint advisories. All nine runtime exports had JavaScript and declarations in the archive. All 135 SDK package files matched the current Cybros build, vendor archive, both installed consumers and bundled SDK by path and contents.
+
+**Development Nexus.** A source-built service paired a disposable Agent to a private workspace. Four run-backed variants were activated in succession at the same turn position. The observer recorded exactly one follow and one settlement per run, including after a repeat read. The source CLI compiled the granted model guidance, listed the model catalog and printed a deliberately delayed transcript exactly once before reporting completion.
+
+The production Telegram ingress used the development Nexus and a loopback Bot API. With two requests from the same speaker, the supplementary report waited for the second request to materialize, then replied to message 2 in topic 5. The explicitly routed worker result arrived once in topic 8. After restart, `/stop` addressed the second run. Chromium replacement and cleanup ran against a real local Chromium process.
+
+The scratch workspace recorded zero model usage receipts. Cleanup removed the test conversations, stopped the temporary source service and revoked all three credentials. The private workspace returned HTTP 404 to its authenticated owner before revocation. The Human, Agent and executor endpoints each returned HTTP 401 afterward. The installed service stayed ready at its original PID and both the development Nexus and the existing viewer returned HTTP 200.
 
 ## Behavioral audit, December 7, 2026
 
