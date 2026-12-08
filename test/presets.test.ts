@@ -294,6 +294,26 @@ test("shared guidance carries the attention doctrine and the run-declaration gui
   expect(guidance).toContain("reading multiple documents, searching memory, fetching pages or running checks")
 })
 
+test.each([true, false])(
+  "Delegate model guidance respects the captured model directory grant (%s)",
+  async (granted) => {
+    const fixture = storeFixture()
+    const presets = new Presets(fixture.client)
+    try {
+      const captured = await presets.resolve({
+        kernel_tools: granted ? ["nexus.models.list"] : [],
+      })
+      expect(captured.configuration.kernel_tools).toEqual(granted ? ["nexus.models.list"] : [])
+      expect(captured.instructions).toContain("models_list")
+      expect(captured.instructions).toContain("if the capability is granted")
+      expect(captured.instructions).toContain("ask for an exact model reference or report it unresolved")
+      expect(captured.instructions).not.toContain("rho models")
+    } finally {
+      fixture.server.stop(true)
+    }
+  },
+)
+
 test("Preset compilation captures independent fallback and tool policies with conversation-only child memory", async () => {
   const fixture = storeFixture()
   const presets = new Presets(fixture.client)
