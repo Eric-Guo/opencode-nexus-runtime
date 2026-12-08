@@ -137,6 +137,40 @@ test.skipIf(!chromium)("Canceling a first browser tab leaves an existing run's t
   }
 })
 
+test.skipIf(!chromium)("Concurrent runs share one replacement after Chromium exits", async () => {
+  const owner = new AbortController()
+  const browser = new BrowserSession(chromium!, owner.signal)
+  const open = (run: string) => browser.run(run, owner.signal, async (tab) => tab)
+  const drivers = new Set<Awaited<ReturnType<typeof open>>["driver"]>()
+
+  try {
+    const original = (await open("first")).driver
+    drivers.add(original)
+    await original.command("Browser.close").catch(() => {})
+
+    const deadline = Date.now() + 3000
+    while (original.alive() && Date.now() < deadline) await Bun.sleep(10)
+    expect(original.alive()).toBe(false)
+
+    const capture = async (run: string) => {
+      const tab = await open(run)
+      drivers.add(tab.driver)
+      return tab
+    }
+    const [first, second] = await Promise.all([capture("first"), capture("second")])
+    await browser.close()
+
+    expect(first.driver).not.toBe(original)
+    expect(first.driver === second.driver).toBe(true)
+    expect(first.target).not.toBe(second.target)
+    expect([...drivers].every((driver) => !driver.alive())).toBe(true)
+  } finally {
+    owner.abort()
+    await browser.close()
+    await Promise.all([...drivers].map((driver) => driver.close()))
+  }
+})
+
 test.skipIf(!chromium)(
   "Browser loops share cookies, isolate tabs, serialize calls, and expire refs",
   async () => {

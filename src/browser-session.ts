@@ -342,14 +342,16 @@ export class BrowserSession {
     }
   }
 
-  private async ensure() {
+  private async ensure(): Promise<Driver> {
     if (this.closed) throw new Error("The browser session is closed.")
     this.signal.throwIfAborted()
     const current = this.driver
     if (current) {
       const driver = await current
+      if (this.driver !== current) return this.ensure()
       if (driver.alive()) return driver
       await this.stop(driver)
+      return this.ensure()
     }
     const starting = launch(this.executable, this.signal)
     this.driver = starting
@@ -456,7 +458,8 @@ export class BrowserSession {
   }
 
   private async stop(driver: Driver) {
-    if ((await this.driver) !== driver) return
+    const current = this.driver
+    if ((await current) !== driver || this.driver !== current) return
     this.driver = undefined
     this.tabs.forEach((tab, owner) => {
       if (tab.driver === driver) this.tabs.delete(owner)
