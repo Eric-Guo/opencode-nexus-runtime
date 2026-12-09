@@ -19,6 +19,7 @@ export async function executorFixture() {
     deadline?: string | null
     pages?: { tasks: InboxTask[]; next: string | null }[]
     route?: (request: Request) => Promise<Response | undefined>
+    fetchResponse?: (response: Response) => Promise<Response>
     committed?: (run: string, task: string, body: JsonObject) => void
   } = {}
   const server = Bun.serve({
@@ -148,7 +149,7 @@ export async function executorFixture() {
           control.lostCommitResponse = false
           throw new TypeError("fetch failed")
         }
-        return response
+        return control.fetchResponse?.(response) ?? response
       },
     }),
     pending: () => readdir(join(directory, "claims")),

@@ -37,6 +37,7 @@ type Call = {
   tail: string
   session: AcpSession
   context: RunnerContext
+  signal: AbortSignal
   text: string
   truncated: boolean
   message?: string | null
@@ -264,6 +265,7 @@ export class AcpChild {
     const call: Call = {
       session,
       context,
+      signal,
       text: "",
       truncated: false,
       tail: "",
@@ -325,6 +327,9 @@ export class AcpChild {
         stop: disconnected ? "exited" : "refused",
         diagnostic: this.capture.redact(diagnostic),
       }
+    } finally {
+      // The last tail can still be queued behind an in-flight progress send.
+      if (call.progress) await within(call.progress, signal).catch(() => {})
     }
   }
 
@@ -414,7 +419,7 @@ export class AcpChild {
 
     // One in-flight frame per call; intermediate deltas coalesce into the latest bounded tail.
     call.progress = (async () => {
-      while (!call.canceled && this.current === call && !call.context.signal.aborted) {
+      while (!call.canceled && !this.retired && !call.signal.aborted) {
         const bytes = Buffer.from(this.capture.redact(call.tail))
         const tail = TextBoundary.utf8Tail(bytes, 4096)
         const text = bytes.length > 4096 ? tail.slice(tail.indexOf("\n") + 1) : tail

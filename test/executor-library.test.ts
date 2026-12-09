@@ -263,7 +263,18 @@ test.each([false, true])(
       placement: "fixed",
     })
     const id = crypto.randomUUID()
-    let bytes = "complete"
+    let size = 8
+    let response = () => new Response("complete")
+    // Bun's HTTP client wraps a zero-length 200 in an empty stream. Also
+    // exercise fetch implementations that expose the same response with a null body.
+    fixture.control.fetchResponse = async (received) => {
+      const emptyBody = received.headers.get("X-Empty-Body")
+      if (emptyBody === null) return received
+      await received.body?.cancel()
+      if (emptyBody === "cancel")
+        executor.notify({ event: { type: "work_canceled", run_public_id: "run", task_key: "canceled" } })
+      return new Response(null, received)
+    }
     fixture.control.route = async (request) => {
       const path = new URL(request.url).pathname
       if (path.endsWith("/attachments/" + id))
@@ -272,11 +283,11 @@ test.each([false, true])(
             public_id: id,
             filename: "file.txt",
             content_type: "text/plain",
-            byte_size: 8,
+            byte_size: size,
             created_at: new Date().toISOString(),
           },
         })
-      if (path.endsWith("/attachments/" + id + "/bytes")) return new Response(bytes)
+      if (path.endsWith("/attachments/" + id + "/bytes")) return response()
     }
     const download = async (task: string) => {
       fixture.add("run", task, "file_import", { tool_input: { upload: "nexus://uploads/" + id } })
@@ -290,10 +301,42 @@ test.each([false, true])(
         createHash("sha256").update(root).digest("hex").slice(0, 16),
       )
       expect(await download("first")).toMatchObject({ structured_content: { path: join(directory, id + "-file.txt") } })
-      bytes = "short"
-      expect(await download("second")).toMatchObject({ is_error: true })
+      const path = join(directory, id + "-file.txt")
+      size = 0
+      for (const downloadResponse of [
+        () => new Response(new ReadableStream({ start: (stream) => stream.close() })),
+        () => new Response(null, { headers: { "Content-Length": "0", "X-Empty-Body": "null" } }),
+      ]) {
+        await Bun.write(path, "previous content")
+        response = downloadResponse
+        expect(await download(crypto.randomUUID())).toMatchObject({ structured_content: { path, byte_size: 0 } })
+        expect(await Bun.file(path).text()).toBe("")
+        expect(await readdir(directory)).toEqual([id + "-file.txt"])
+      }
+      await Bun.write(path, "complete")
+      for (const [byteSize, downloadResponse] of [
+        [8, () => new Response("short")],
+        [8, () => new Response(null, { headers: { "Content-Length": "0" } })],
+        [0, () => new Response("unexpected")],
+        [0, () => new Response(null, { status: 304 })],
+        [0, () => new Response(null, { status: 206 })],
+        [0, () => Response.json({ error: { code: "not_found" } }, { status: 404 })],
+      ] as const) {
+        size = byteSize
+        response = downloadResponse
+        expect(await download(crypto.randomUUID())).toMatchObject({ is_error: true })
+        expect(await readdir(directory)).toEqual([id + "-file.txt"])
+        expect(await Bun.file(path).text()).toBe("complete")
+      }
+      size = 0
+      response = () => new Response(null, { headers: { "Content-Length": "0", "X-Empty-Body": "cancel" } })
+      expect(await download("canceled")).toMatchObject({
+        outcome: "failed",
+        content: expect.stringContaining("interrupted"),
+      })
+      await executor.close()
       expect(await readdir(directory)).toEqual([id + "-file.txt"])
-      expect(await Bun.file(join(directory, id + "-file.txt")).text()).toBe("complete")
+      expect(await Bun.file(path).text()).toBe("complete")
       expect(await readdir(root)).toEqual([])
     } finally {
       await executor.close()

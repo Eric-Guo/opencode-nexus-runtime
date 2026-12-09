@@ -328,6 +328,13 @@ test("web captures are content-addressed readable files and preserve whole lines
   await renderWebContent(binary, "image/png", publish, { artifacts: directory.path, url: "https://example.com/image" })
   expect(names[2]).toEndWith(".png")
   expect(await readFile(directory.path + "/" + names[2])).toEqual(binary)
+
+  await renderWebContent(binary, "image/json", publish, { artifacts: directory.path })
+  expect(names[3]).toEndWith(".bin")
+  expect(await readFile(directory.path + "/" + names[3])).toEqual(binary)
+  expect((await renderWebContent(Buffer.from('{"ok":true}'), "application/problem+json", publish)).content).toBe(
+    '{"ok":true}',
+  )
   expect((await renderWebContent(Buffer.from(text), "text/plain", publish, { raw: true })).content).toBe(text)
 })
 

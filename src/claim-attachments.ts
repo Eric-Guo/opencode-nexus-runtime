@@ -21,7 +21,15 @@ export function claimAttachments(
       async *read() {
         active.throwIfAborted()
         const download = await task.attachmentBytes(id, token, { signal: active })
-        if (!download.body) throw new Error("Attachment has no content.")
+        if (download.status !== 200 || download.contentRange !== null) {
+          await download.body?.cancel()
+          throw new Error("Incomplete attachment download.")
+        }
+        if (!download.body) {
+          active.throwIfAborted()
+          if (upload.byte_size === 0 && (download.contentLength === null || download.contentLength === "0")) return
+          throw new Error("Incomplete attachment download.")
+        }
 
         let size = 0
 

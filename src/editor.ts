@@ -631,6 +631,24 @@ export async function editor(stream: Stream, status: Status, token: string, opti
       { signal },
     )
   }
+
+  const cancelSession = async (id: string) => {
+    const session = sessions.get(id)
+
+    if (!session || session.ended) return
+
+    const owner = pending.get(id)
+
+    if (owner?.signal.aborted) return
+
+    owner?.abort()
+    session.question = undefined
+    await nexus.workspace
+      .conversation(id)
+      .cancel()
+      .catch(() => {})
+  }
+
   const app = agent({ name: "OpenCode Nexus" })
     .onRequest("initialize", ({ params }) => {
       state.capabilities = params.clientCapabilities ?? {}
@@ -790,17 +808,7 @@ export async function editor(stream: Stream, status: Status, token: string, opti
       })
       return { configOptions }
     })
-    .onNotification("session/cancel", async ({ params }) => {
-      const session = sessions.get(params.sessionId)
-      if (!session || session.ended) return
-
-      pending.get(params.sessionId)?.abort()
-      session.question = undefined
-      await nexus.workspace
-        .conversation(params.sessionId)
-        .cancel()
-        .catch(() => {})
-    })
+    .onNotification("session/cancel", ({ params }) => cancelSession(params.sessionId))
     .onRequest("session/prompt", async (ctx) => {
       const id = ctx.params.sessionId
       const session = requireSession(id)
@@ -811,6 +819,14 @@ export async function editor(stream: Stream, status: Status, token: string, opti
       const signal = AbortSignal.any([owner.signal, ctx.signal])
       const chat = nexus.workspace.conversation(id)
       pending.set(id, owner)
+
+      const cancelRequest = () => {
+        // The SDK also aborts incoming requests on disconnect, which only detaches the editor.
+        if (ctx.signal.reason instanceof RequestError && ctx.signal.reason.code === -32800) void cancelSession(id)
+      }
+
+      ctx.signal.addEventListener("abort", cancelRequest, { once: true })
+      if (ctx.signal.aborted) cancelRequest()
       try {
         const prompt = await editorPrompt(
           ctx.params.prompt,
@@ -902,6 +918,7 @@ export async function editor(stream: Stream, status: Status, token: string, opti
 
         throw error
       } finally {
+        ctx.signal.removeEventListener("abort", cancelRequest)
         if (pending.get(id) === owner) pending.delete(id)
       }
     })

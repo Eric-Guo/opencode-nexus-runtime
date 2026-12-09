@@ -1,7 +1,7 @@
 # Rho behavioral correspondence
 
 Reference: `agents/rho` in Cybros revision
-`1086fd4edd2930d1ce6fcb8a590bfb3156cc4f28`. Paths in the first column are relative
+`30e2ddebabf1a89d78f35b13686a6d3432f0f621`. Paths in the first column are relative
 to that directory. Implementation and test paths are relative to this package.
 The reference checkout is used for development review only; production and CI
 need neither that checkout nor Ruby.
@@ -11,9 +11,34 @@ reshape since `0d98aa07776db6d38ca5d8bcaf4e10f80c39ed04`: `rho-t3` was removed,
 and `rho` gained Channels, Inbox, Routines, Skill drafts and the Superagent Ops
 routes. The ten executable non-WebUI packages have TypeScript owners and contract
 tests in the [reference contract anchors](#reference-contract-anchors). The latest
-review is the [December 8 recovery audit](#recovery-audit-december-8-2026). The
+review is the [December 8 runtime and viewer audit](#runtime-and-viewer-audit-december-8-2026). The
 [WebUI parity ledger](../nexus-ui/docs/rho-webui-parity.md) tracks `rho-webui` in
 `packages/nexus-ui`.
+
+## Runtime and viewer audit, December 8, 2026
+
+Reviewed OpenCode `b92421c38a71`, runtime `2c07a4a6540b` and viewer `381b8ca8e383`. Cybros advanced from `1086fd4edd29` to `30e2ddebabf1`. Its Ruby SDK changed how it streams a bodyless response. Its TypeScript SDK source stayed identical. The [reference contract anchors](#reference-contract-anchors) list the Ruby cases for each package.
+
+| Rho package | OpenCode owner and evidence from this pass |
+| --- | --- |
+| `rho` | `application.ts` and `turn-lifecycle.ts` own admission and recovery. The application, lifecycle, presets and Superagent suites exercised those operations against Nexus state. Both implementations now evaluate Channel quiet hours in the configured IANA time zone. |
+| `rho-env` | The SDK can return a null body for an empty HTTP 200. `claim-attachments.ts` now accepts that representation for a zero-byte upload. The executor library tests cover empty streams, null bodies, short and refused responses, and cancellation. They check that a failed replacement preserves the previous file. The terminal and realtime suites exercise the native PTY. |
+| `rho-codemode` | `code.ts` runs the frozen tool catalog with `@opencode/codemode`. `claim-control.ts` delivers child operations through Nexus. A live program waited for Human approval, ran bash exactly once, published an empty file and imported it. Both the committed import and the file on disk measured zero bytes. |
+| `rho-web-tools` | `web.ts` previously decoded binary bytes labeled `image/json` as text. The web regression checks that the published capture preserves the bytes and that `application/problem+json` still renders as text. HTML conversion uses OpenCode Core. |
+| `rho-browser` | `browser.ts` and the Desktop host adapter retained run-tab isolation, shared Chromium state, cancellation and recovery in the browser suites. |
+| `rho-mcp` | `mcp.ts` and the session adapters use OpenCode Core MCP and Integration. Runtime exchange and curation cases and Core stdio, OAuth and refresh cases passed with local peers and credentials. |
+| `rho-acp` | `editor.ts` now routes explicit SDK request-ID cancellation to Nexus. A real ACP peer canceled a prompt waiting on permission. The loopback Nexus fixture recorded one conversation cancellation and zero permission decisions. Session cancellation uses the same path. |
+| `rho-acp-client` | `acp-child.ts` drains the final pending progress update before delegation settles, within the call's existing cancellation deadline. The stdio child regression holds a progress send until the peer has already replied and checks that the final tail arrives. |
+| `rho-ingress-telegram` | The ingress, worker, transport and outbox suites exercised addressed replies, questions and delivery recovery through the production handlers and a local Bot API. |
+| `rho-dev` | The development CLI, stream and worker suites exercised addressed run/task inspection, follow recovery and terminal output through the existing operations layer. |
+
+The 63 Ruby reference invocations passed 889 cases and 5,942 assertions. Runtime conformance passed 598 cases on macOS with Chromium, PTY and WebRTC enabled. Its sole platform skip, the byte-preserving filename case, passed separately on Linux arm64 with Bun 1.4.4 and its matching native PTY package. Both runtime typechecks, build and pack passed. The packed archive contained JavaScript and declarations for all nine exports. The selected Core suites passed 237 cases, CLI and Server Nexus passed four and one, and the root check completed all 46 tasks with lint advisories.
+
+A clean TypeScript SDK build passed 183 contract tests, 12 native Node tests and its published-package smoke test. All 135 distribution and package files matched the vendor archive, both installed consumers and the packed runtime by path and bytes. The Ruby SDK's bodyless-response and streamed-refusal tests passed. The TypeScript SDK dispatched one request per empty 200, 304 and 404 in the adapter probe.
+
+The live Code Mode, attachment, preview and terminal checks used a private workspace and a separate source service on the development Nexus. The operator's web reader also preserved four binary bytes and rendered structured JSON from a loopback HTTP server. The reference WebUI passed 459 cases and the reference environment's five terminal JavaScript suites passed 36. See the [viewer audit](../nexus-ui/docs/rho-webui-parity.md#artifact-downloads-and-terminal-stop-december-8-2026) for browser evidence. Telegram delivery and provider sign-in used local fixtures.
+
+Cleanup removed the scratch conversation, workspace access and test principals. The workspace returned HTTP 404 before revocation and all three credential checks returned HTTP 401 afterward. The workspace recorded zero model usage receipts. The scratch viewer and service stopped. The installed service retained its pairing, model, runner directory and ready state.
 
 ## Recovery audit, December 8, 2026
 
@@ -1078,8 +1103,8 @@ Local evidence names use the `.test.ts` suffix. `rho-webui` belongs to
 - Personal-desk conversations carry `opencode.surface: "personal_desk"` metadata,
   the runtime's established metadata namespace, where the reference writes
   `rho.surface`. Draft and rule public IDs use `crypto.randomUUID()` rather than
-  UUIDv7. Quiet hours honor the configured `time_zone`; the reference formats in
-  UTC. The Telegram outbox pump drains enabled connections only.
+  UUIDv7. Both implementations honor the configured quiet-hours `time_zone`.
+  The Telegram outbox pump drains enabled connections only.
 - `rho-t3` has no TypeScript successor: the reference removed the package, and the
   runtime, UI and their tests removed the corresponding owners in the same review.
 

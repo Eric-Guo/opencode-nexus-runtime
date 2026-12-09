@@ -199,28 +199,37 @@ test("ACP client-aborted permission requests deny the held task", async () => {
   expect(world.state.approvals).toBe(0)
 })
 
-test("ACP session cancellation cancels its conversation without deciding a held permission", async () => {
-  const world = permissionWorld()
-  const asked = Promise.withResolvers<void>()
-  const response = Promise.withResolvers<RequestPermissionResponse>()
-  await using fixture = await editorFixture(
-    world.route,
-    {},
-    client().onRequest("session/request_permission", ({ signal }) => {
-      signal.addEventListener("abort", () => response.resolve({ outcome: { outcome: "cancelled" } }), { once: true })
-      asked.resolve()
-      return response.promise
-    }),
-  )
-  await fixture.attach("session/resume")
-  const prompt = fixture.prompt("/retry")
-  await asked.promise
-  await fixture.peer.agent.notify("session/cancel", { sessionId: "conversation" })
-  expect(await prompt).toEqual({ stopReason: "cancelled" })
-  response.resolve({ outcome: { outcome: "cancelled" } })
-  expect(world.state.denials).toBe(0)
-  expect(world.state.approvals).toBe(0)
-  await world.cancelled.promise
-  await fixture.peer.agent.request("session/close", { sessionId: "conversation" })
-  expect(world.state.cancellations).toBe(1)
-})
+test.each(["session/cancel", "$/cancel_request"])(
+  "ACP %s cancels its conversation without deciding a held permission",
+  async (method) => {
+    const world = permissionWorld()
+    const asked = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<RequestPermissionResponse>()
+    await using fixture = await editorFixture(
+      world.route,
+      {},
+      client().onRequest("session/request_permission", ({ signal }) => {
+        signal.addEventListener("abort", () => response.resolve({ outcome: { outcome: "cancelled" } }), { once: true })
+        asked.resolve()
+        return response.promise
+      }),
+    )
+    await fixture.attach("session/resume")
+    const cancellation = new AbortController()
+    const prompt = fixture.peer.agent.request(
+      "session/prompt",
+      { sessionId: "conversation", prompt: [{ type: "text", text: "/retry" }] },
+      { cancellationSignal: cancellation.signal },
+    )
+    await asked.promise
+    if (method === "session/cancel") await fixture.peer.agent.notify(method, { sessionId: "conversation" })
+    else cancellation.abort()
+    expect(await prompt).toEqual({ stopReason: "cancelled" })
+    response.resolve({ outcome: { outcome: "cancelled" } })
+    expect(world.state.denials).toBe(0)
+    expect(world.state.approvals).toBe(0)
+    await world.cancelled.promise
+    await fixture.peer.agent.request("session/close", { sessionId: "conversation" })
+    expect(world.state.cancellations).toBe(1)
+  },
+)

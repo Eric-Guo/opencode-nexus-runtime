@@ -18,6 +18,7 @@ import type { RunnerContext } from "./extensions"
 import { outputHead } from "./output-window"
 
 const CAP = 5 * 1024 * 1024
+const TEXT_TYPES = new Set(["application/json", "application/xml", "application/javascript"])
 const ACTIONABLE_URL_BYTES = 8190
 const INVISIBLE = /[\u200B-\u200F\u2028-\u202E\u2060-\u2064\uFEFF\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g
 export const webDescriptor: ExtensionDescriptor = {
@@ -388,7 +389,8 @@ export async function renderWebContent(
   }
   const type = contentType.split(";")[0].trim().toLowerCase()
   const html = type === "text/html" || type === "application/xhtml+xml"
-  if (!html && !type.startsWith("text/") && !/(?:[/+](?:json|xml)|\/javascript)$/.test(type)) {
+  const textType = type.startsWith("text/") || TEXT_TYPES.has(type) || /\+(?:json|xml)$/.test(type)
+  if (!html && !textType) {
     if (options.raw) return { content: bytes.toString("base64"), encoding: "base64" }
     const own = options.url ? extname(new URL(options.url).pathname).toLowerCase() : ""
     const subtype = type.split("/").at(-1) ?? ""

@@ -488,6 +488,42 @@ test("delegated tool calls and plans report redacted progress without becoming a
   }
 })
 
+test("delegation drains its final progress tail before settling", async () => {
+  const fixture = await acpFixture()
+  const client = new AcpClient({ peer: fixture.row() }, { storage: fixture.storage })
+  const first = Promise.withResolvers<void>()
+  const progress: string[] = []
+
+  try {
+    const result = client.tool()!.execute(
+      { agent: "peer", prompt: "progress" },
+      fixture.context({
+        progress: async (text) => {
+          progress.push(text)
+          await first.promise
+        },
+      }),
+    )
+
+    await fixture.wait("progress-sent")
+    fixture.release("progress")
+    // Keep reporting blocked until the peer has answered the prompt.
+    await eventually(async () => {
+      const [session] = sessions(await client.command({ action: "acp.sessions" }))
+      return session?.busy === false
+    })
+    first.resolve()
+
+    expect((await result).is_error).toBe(false)
+    expect(progress.at(-1)).toContain("finished")
+  } finally {
+    first.resolve()
+    fixture.release("progress")
+    await client.close()
+    await fixture.close()
+  }
+})
+
 test("delegation bounds UTF-8 answer and progress while publishing omitted output", async () => {
   const fixture = await acpFixture()
   const client = new AcpClient({ peer: fixture.row() }, { storage: fixture.storage })
