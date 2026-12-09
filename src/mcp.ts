@@ -473,7 +473,12 @@ export async function activateMcp(
     })
 }
 
-export async function mcpResult(result: Mcp.ToolResult, row: McpRow, context: RunnerContext, document?: string) {
+export async function mcpResult(
+  result: Pick<Mcp.ToolResult, "isError" | "content" | "wireContent" | "structured">,
+  row: McpRow,
+  context: RunnerContext,
+  document?: string,
+) {
   const blocks = await Promise.all(
     (result.wireContent ?? result.content).map((part, index) => {
       const stem = document && (index ? document + "-" + index : document)

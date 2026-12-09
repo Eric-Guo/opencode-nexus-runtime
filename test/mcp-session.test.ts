@@ -960,6 +960,10 @@ builtinTest.live("MCP documents and wire blocks survive the SDK, and boot mount 
         expect(answer).toEqual({
           isError: false,
           structured: undefined,
+          blocks: [
+            { type: "resource_link", uri: "fixture://manual", name: "Manual", mimeType: "text/plain" },
+            { type: "resource", resource: { uri: "fixture://raw", text: "embedded text" } },
+          ],
           content: [
             { type: "text", text: "fixture://manual" },
             { type: "text", text: "embedded text" },
