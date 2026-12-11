@@ -339,6 +339,10 @@ archives the previous root without canceling its accepted work. External Bots ha
 
 `application.open`, `application.submit` and `application.result` expose Main
 Agent admission and recovery. Supply a stable operation `key` for mutations.
+Main Agent replies without an explicit Preset use the approval mode currently
+saved in the Nexus Agent profile. `application.defaults` reads the same setting
+for the composer. Republishing the standing declaration carries forward the
+saved mode. An Agent with no saved mode starts with Ask.
 Submission saves the original model, fallbacks, agent configuration, tools and
 executor contexts before posting the input. Retrying that key after an uncertain
 response uses the saved declaration; a changed request with the same key fails.

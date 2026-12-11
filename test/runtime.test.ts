@@ -13,6 +13,7 @@ import { conversationFixture } from "./fixture/conversation"
 
 const Declaration = Schema.Struct({
   configuration: Schema.Struct({
+    approval_mode: Schema.Literals(["ask", "rules", "bypass"]),
     kernel_tools: Schema.Array(Schema.String),
     runner_tool_names: Schema.Array(Schema.String),
     tool_definitions: Schema.Array(Schema.MutableJson),
@@ -151,6 +152,8 @@ test.each([
   const profileEntries = new Map<string, StoreEntry>()
   const downloads = { bound: false, paths: [] as string[] }
   const policyTools: JsonObject[] = []
+  const composerInputs: JsonObject[] = []
+  let savedApproval: "ask" | "rules" | "bypass" | undefined
   const scheduledChat = { captured: false, pin: "" }
   const subagentOff = { active: false }
   const announcements: (typeof Announcement.Type)[] = []
@@ -266,6 +269,20 @@ test.each([
             role: "member",
           },
           credential: { plane: "member", expires_at: null },
+          configuration: request.headers.get("authorization") !== "Bearer human" && savedApproval
+            ? {
+                tool_definitions: [],
+                kernel_tools: [],
+                runner_executor_public_ids: [],
+                mcp_tools: [],
+                approval_mode: savedApproval,
+                approval_rules: null,
+                prompt_template: null,
+                compaction_policy: null,
+                lifecycle_hooks: null,
+                fallback_models: [],
+              }
+            : null,
           measured_at: measured,
         })
       }
@@ -451,6 +468,13 @@ test.each([
             default_runner: downloads.bound ? { executor_public_id: "runner", presence: "connected" } : null,
           }),
         })
+      if (path.endsWith("/conversations/conversation/inputs") && request.method === "POST") {
+        const body = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Record(Schema.String, Schema.MutableJson) }))(
+          await request.json(),
+        )
+        composerInputs.push(body.input)
+        return Response.json({ error: { code: "fixture_input", message: "Fixture received input" } }, { status: 422 })
+      }
       if (path.endsWith("/runs") && request.method === "POST") {
         const body = Schema.decodeUnknownSync(
           Schema.Struct({
@@ -543,6 +567,7 @@ test.each([
           )
         const payload = Schema.decodeUnknownSync(Declaration)(await request.json())
         declarations.push(payload)
+        savedApproval = payload.configuration.approval_mode
         if (
           payload.configuration?.image_model === "image-fixture" &&
           payload.configuration?.compaction_policy?.mode === "off" &&
@@ -898,7 +923,32 @@ test.each([
           subagent: false,
           available: true,
           code_mode_available: true,
+          approval_mode: "ask",
         })
+
+        await runtime.manage({
+          action: "preset.replace",
+          id: "main-preset",
+          value: { name: "Main", description: "Main", configuration: { approval_mode: "bypass" } },
+        })
+        expect(savedApproval).toBe("ask")
+        const composer = { workspace: "workspace", conversation: "conversation", text: "Test approval mode" }
+        for (const mode of ["bypass", "ask", "rules"] as const) {
+          savedApproval = mode
+          expect(await runtime.manage({ action: "application.defaults" })).toMatchObject({ approval_mode: mode })
+          const input = { ...composer, key: `saved-${mode}`, approval: mode }
+          await runtime.manage({ action: "application.prepare", ...input }, nexus.url.origin, "human")
+          await expect(runtime.manage({ action: "application.submit", ...input }, nexus.url.origin, "human"))
+            .rejects.toMatchObject({ status: 422, code: "fixture_input" })
+          expect(composerInputs.at(-1)).toMatchObject({
+            approval_mode: mode,
+            agent_configuration: { approval_mode: mode },
+          })
+        }
+        expect((await runtime.policy("workspace", "conversation", "main-preset")).agent_configuration).toMatchObject({
+          approval_mode: "bypass",
+        })
+
         const command = {
           action: "application.approve",
           workspace: "workspace",
@@ -955,6 +1005,7 @@ test.each([
             grant: { rule: row.rule, conversation: "conversation" },
           })
           expect(declarations.at(-1)?.prompt_documents?.summarizer).toEqual({ content: "Summarize by pointers." })
+          expect(declarations.at(-1)?.configuration.approval_mode).toBe("rules")
         }
         expect(calls.filter((call) => call.path.endsWith("/approve")).map((call) => call.authorization)).toEqual(
           Array(4).fill("Bearer human"),

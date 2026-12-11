@@ -79,6 +79,11 @@ import { isSubagentTool } from "./bot-policy"
 
 const ModeValues = Schema.Struct({ code_mode: Schema.Boolean, subagent: Schema.Boolean })
 
+async function savedApprovalMode(member: Client, options?: RequestOptions) {
+  const mode = (await member.profile.fetch(options)).configuration?.approval_mode
+  return mode === "bypass" || mode === "rules" ? mode : "ask"
+}
+
 type Identity = { agent: string; name: string; runner: string; workspace: string; workspaceName: string }
 type Pairing = { code: string; url: string }
 type Connection = {
@@ -199,6 +204,7 @@ export class NexusRuntime {
       const declaration = {
         configuration: {
           ...selected.configuration,
+          approval_mode: undefined,
           approval_rules: [...(selected.configuration.approval_rules ?? []), ...(rules ?? this.siteRules())],
         },
         prompt_documents: {
@@ -208,7 +214,17 @@ export class NexusRuntime {
       }
       const digest = createHash("sha256").update(JSON.stringify(declaration)).digest("hex")
       if (active.profileDigest !== digest) {
-        await active.member.profile.declareConfiguration(declaration, options)
+        // Republishing tools and prompts must carry forward the steward's saved approval mode.
+        await active.member.profile.declareConfiguration(
+          {
+            ...declaration,
+            configuration: {
+              ...declaration.configuration,
+              approval_mode: await savedApprovalMode(active.member, options),
+            },
+          },
+          options,
+        )
         active.profileDigest = digest
       }
       return snapshot
@@ -1009,6 +1025,9 @@ export class NexusRuntime {
       : undefined
     const agent_configuration: JsonObject = {
       ...captured.agent_configuration,
+      ...(preset === undefined && !chat.side
+        ? { approval_mode: await savedApprovalMode(active.member, { signal: this.stop.signal }) }
+        : {}),
       ...(editor
         ? {
             tool_definitions: [
@@ -1146,7 +1165,12 @@ export class NexusRuntime {
 
   async manage(command: typeof NexusCommand.Type, origin?: string, token?: string) {
     if (command.action === "application.defaults")
-      return { ...this.conversationDefaults(), available: true, code_mode_available: this.codeModeEnabled() }
+      return {
+        ...this.conversationDefaults(),
+        available: true,
+        code_mode_available: this.codeModeEnabled(),
+        approval_mode: this.connection ? await savedApprovalMode(this.connection.member) : "ask",
+      }
     if (command.action === "settings.read") {
       await this.applicationSettings.restore()
       return this.applicationSettings.read()
