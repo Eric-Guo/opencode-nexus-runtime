@@ -174,6 +174,53 @@ for await (const line of createInterface({ input: process.stdin })) {
   ),
 )
 
+it.live("canceling an editor MCP handshake reaps the unannounced stdio peer before returning", () =>
+  Effect.gen(function* () {
+    const mcp = yield* Mcp.Service
+    const integration = yield* Integration.Service
+    // The editor attaches to a Location whose initial MCP catalog has already loaded.
+    yield* mcp.reload()
+    yield* Effect.promise(async () => {
+      const started = Promise.withResolvers<number>()
+      using ready = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          started.resolve(Number(await request.text()))
+          return new Response(null)
+        },
+      })
+      const owner = new AbortController()
+      const opening = mcpSession(
+        {
+          workspace: "workspace",
+          conversation: "anchor",
+          directory: tmpdir(),
+          signal: owner.signal,
+          servers: [
+            {
+              name: "blocked",
+              command: process.execPath,
+              args: [
+                "-e",
+                `process.stdin.once("data", () => fetch("${ready.url}", { method: "POST", body: String(process.pid) }))
+                 process.stdin.resume()`,
+              ],
+            },
+          ],
+        },
+        { mcp: async () => mcp, integration: async () => integration },
+      )
+      const pid = await started.promise
+      expect(process.kill(pid, 0)).toBe(true)
+      owner.abort()
+      await expect(opening).rejects.toThrow()
+      expect(() => process.kill(pid, 0)).toThrow()
+      expect(await Effect.runPromise(mcp.servers())).toEqual([])
+    })
+  }),
+)
+
 it.live("session MCP uses public names and replacement cancels an accepted blocked HTTP call before reopening", () =>
   Effect.gen(function* () {
     const mcp = yield* Mcp.Service

@@ -75,6 +75,7 @@ export async function activateMcp(
               ? { ...config, environment: mcpChildEnvironment(config.environment ?? {}) }
               : config,
             {
+              startupSignal: api.signal,
               credentialKey: row.credentialKey,
               redactErrors: true,
               replaceStdioEnvironment: config.type === "local",
