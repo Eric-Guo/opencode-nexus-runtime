@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { Schema } from "effect"
 import { APIError, type ExecutorClient } from "@cybros/agent"
 import { setTimeout as delay } from "node:timers/promises"
-import { atomic } from "./storage"
+import { atomic, missing } from "./storage"
 import { claimResult } from "./claim-result"
 import { transientCommitError } from "./claim-control"
 
@@ -97,9 +97,14 @@ export class ClaimJournal {
     for (const name of await readdir(this.directory)) {
       if (!name.endsWith(".json")) continue
       try {
-        const row = Schema.decodeUnknownSync(Schema.fromJsonString(Record))(
-          await readFile(join(this.directory, name), "utf8"),
-        )
+        // A live claim can settle and remove its receipt between readdir and this read.
+        const content = await readFile(join(this.directory, name), "utf8").catch((error: unknown) => {
+          if (missing(error)) return
+          throw error
+        })
+        if (content === undefined) continue
+
+        const row = Schema.decodeUnknownSync(Schema.fromJsonString(Record))(content)
         if (active.has(JSON.stringify([row.run, row.task]))) continue
         const task = executor.inboxTask(row.run, row.task)
         if ((await task.claimStatus(row.token, { signal })).active) {

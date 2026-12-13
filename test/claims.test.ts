@@ -50,6 +50,28 @@ test("a restarted runner delivers saved results and reports interrupted claims w
   }
 })
 
+test("a claim settled during the journal scan leaves no recovery issue", async () => {
+  const fixture = await executorFixture()
+  const rows = ["first", "second"].map((task) => ({ run: "run", task, token: task }))
+  try {
+    await Promise.all(rows.map((row) => fixture.journal.save(row)))
+    fixture.control.route = async (request) => {
+      const path = new URL(request.url).pathname
+      if (!path.endsWith("/claim")) return
+
+      // Directory order varies. Settle the other entry while recovery checks the first.
+      const pending = rows.find((row) => row.task !== path.split("/").at(-2))!
+      await fixture.journal.remove(pending)
+      return Response.json({ claim: { active: false } })
+    }
+    expect(await fixture.journal.recover(fixture.client, new AbortController().signal)).toEqual([])
+    expect(fixture.calls).toHaveLength(1)
+    expect(await fixture.pending()).toEqual([])
+  } finally {
+    await fixture.close()
+  }
+})
+
 test("an extension granted in remaining_ms moves the commit retry window past the original park", async () => {
   const fixture = await executorFixture()
   fixture.add("run", "extended", "probe")

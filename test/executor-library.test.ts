@@ -82,6 +82,67 @@ test("reusable executor follows HTTP recovery and closes without a realtime clie
   }
 })
 
+test.each([
+  { startupLimit: 1, parents: 1 },
+  { startupLimit: 4, parents: 4 },
+  { startupLimit: 4, parents: 20 },
+])("nested claims complete with $parents parents and $startupLimit startup slots", async ({ startupLimit, parents }) => {
+  const fixture = await executorFixture()
+  const replies = new Map<string, (answer: number) => void>()
+  const seen: string[] = []
+  const submit = (run: string, task: string) => {
+    const reply = Promise.withResolvers<number>()
+    replies.set(run + "/" + task, reply.resolve)
+    fixture.add(run, task, "nested")
+    return reply.promise
+  }
+  fixture.control.committed = (run, task, body) => replies.get(run + "/" + task)?.(Number(body.content))
+  const executor = new NexusExecutor({
+    executor: fixture.client,
+    id: "executor",
+    storage: fixture.directory,
+    root: fixture.directory,
+    startupLimit,
+    extensions: () => [
+      {
+        definition: definition("nested", "Nested work", {}, []),
+        async execute(_, context) {
+          seen.push(context.run + "/" + context.task)
+          if (context.task === "leaf") return { content: "2" }
+
+          const child = context.task === "parent" ? "child" : "leaf"
+          const answer = submit(context.run, child)
+          executor.notify({
+            event: {
+              type: "work_available",
+              kind: "tool_call",
+              run_public_id: context.run,
+              task_key: child,
+              tool_name: "nested",
+              role: "runner",
+            },
+          })
+          return { content: String(20 + (await answer)) }
+        },
+      },
+    ],
+  })
+  try {
+    const roots = Array.from({ length: parents }, (_, index) => submit(String(index), "parent"))
+    const following = executor.start()
+    expect(await Promise.all(roots)).toEqual(Array(parents).fill(42))
+    await executor.drain()
+    expect(seen.sort()).toEqual([...replies.keys()].sort())
+    expect(fixture.commits).toHaveLength(parents * 3)
+    expect(executor.snapshot()).toMatchObject({ starting: 0, in_flight: 0, claimed: parents * 3, issue: null })
+    await executor.close()
+    await following
+  } finally {
+    await executor.close()
+    await fixture.close()
+  }
+})
+
 test("graceful executor close settles an active claim without replaying its handler", async () => {
   const fixture = await executorFixture()
   const started = Promise.withResolvers<void>()
