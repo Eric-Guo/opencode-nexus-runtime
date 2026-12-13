@@ -227,7 +227,9 @@ configuration changes or disablement.
 `--model provider/model` and `--runner EXECUTOR_ID` seed new sessions. Saved model
 and approval choices win on load/resume. The surface advertises built-in commands
 and discovered skills, captures editor roots, and submits through shared runtime
-admission with the signed-in Human credential. Closing the client releases its
+admission with a Human member credential. If the service has only a platform
+login, set `NEXUS_URL` to the exact paired origin and `NEXUS_MEMBER_TOKEN` to
+your Human member token in the editor's launch environment. Closing the client releases its
 editor filesystem and MCP attachments while accepted work remains owned by Nexus.
 
 New prompts can carry a PDF as an embedded ACP resource with MIME type

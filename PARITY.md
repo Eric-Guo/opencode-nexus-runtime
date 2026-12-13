@@ -1,7 +1,7 @@
 # Rho behavioral correspondence
 
-Reference: `agents/rho` in Cybros revision
-`30e2ddebabf1a89d78f35b13686a6d3432f0f621`. Paths in the first column are relative
+This review uses `agents/rho` in Cybros revision
+`add83efb145225aa497cbe39d8dc40523f8b943e`. Paths in the first column are relative
 to that directory. Implementation and test paths are relative to this package.
 The reference checkout is used for development review only; production and CI
 need neither that checkout nor Ruby.
@@ -11,9 +11,38 @@ reshape since `0d98aa07776db6d38ca5d8bcaf4e10f80c39ed04`: `rho-t3` was removed,
 and `rho` gained Channels, Inbox, Routines, Skill drafts and the Superagent Ops
 routes. The ten executable non-WebUI packages have TypeScript owners and contract
 tests in the [reference contract anchors](#reference-contract-anchors). The latest
-review is the [December 8 runtime and viewer audit](#runtime-and-viewer-audit-december-8-2026). The
+review covers [scoped MCP and nested work](#scoped-mcp-and-nested-work-december-13-2026). The
 [WebUI parity ledger](../nexus-ui/docs/rho-webui-parity.md) tracks `rho-webui` in
 `packages/nexus-ui`.
+
+## Scoped MCP and nested work, December 13, 2026
+
+Reviewed OpenCode `0cc5e0fb989` through `e0687b9e9ee` and runtime `e926ddd` through `fad950f`.
+Since Cybros `30e2ddebabf1`, the only Rho production source change was in the stdio transport.
+The environment pool tests also changed how they exercise nested work.
+
+| Reference case | OpenCode behavior |
+| --- | --- |
+| `rho-mcp` startup cancellation | `src/mcp.ts` passes its activation signal to Core MCP. When the owner retires during initialization, Core interrupts the handshake and closes its transport. The session regression starts a real stdio child that reads the handshake and never answers. The child has exited and the registration is gone when cancellation returns. Updating the startup signal alone preserves an established connection. |
+| `rho-env` nested work | `NexusExecutor` runs one, four and twenty parents with one, four and four startup slots respectively. Each waits for a child that waits for a leaf. All handlers run once, all parents receive 42 and the executor drains. The busiest case revealed that a receipt removed by successful settlement during recovery caused a false error. `src/claims.ts` skips that vanished file while preserving other recovery errors. |
+| `rho-acp` authentication | On a platform-only login, the installed service reports that no member credential is available. The ACP command now explains how to supply a Human member token for the paired origin. Its terminal test checks that the client exits without restarting login. |
+
+The [contract anchors](#reference-contract-anchors) cover all ten runtime packages. Across 65 Ruby test
+invocations, 902 cases and 6,513 assertions passed. The reference environment passed 36 JavaScript tests.
+OpenCode runtime conformance passed 603 cases with Chromium, PTY and WebRTC on macOS. The Linux-only
+raw filename case was skipped. Both runtime typechecks, build and pack passed. The nine published exports
+all had JavaScript and declarations. Core passed 201 MCP and 34 integration and credential tests.
+CLI and Server passed five and one Nexus tests respectively. The root check completed all 46 tasks.
+
+A clean SDK build passed 183 contract tests, 12 Node tests and the package smoke test. All 135 SDK files
+matched the vendor archive, both installed consumers and the packed runtime byte for byte.
+
+The installed service `0.0.0-dev-202612122150` stayed ready against `http://localhost:3000`.
+Live reads covered the account, workspace, runner, defaults, extensions, Inbox, routines, schedules,
+memory and MCP catalog. Code Mode, browser and terminal were enabled. Optional MCP, ACP client and
+Telegram execution used local peers and fixtures. The installed service was left running on its original
+build and no model was called. The [WebUI review](../nexus-ui/docs/rho-webui-parity.md#held-answers-and-inbox-replies-december-13-2026)
+covers the viewer and standalone bridge.
 
 ## Runtime and viewer audit, December 8, 2026
 
@@ -1041,11 +1070,11 @@ suites exercise the OpenCode implementation rather than executing Ruby.
 | Package                | Reference anchors beneath its `test/` directory                                                                                                                      | Local evidence beneath `test/`                                                                |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `rho`                  | `agent_presets_test.rb`, `api_key_connection_test.rb`, `host_follower_test.rb`, `execution_policy_test.rb`, `package_activation_test.rb`, `memory_review_test.rb`, `until_test.rb`, `channels_routines_inbox_test.rb`, `skill_drafts_test.rb` | `runtime`, `application`, `lifecycle`, `packages`, `memory-review`, `until`, `channels`, `inbox`, `routines`, `skill-drafts`, `superagent`, `speakers` |
-| `rho-env`              | `runner_execution_test.rb`, `claim_orchestration_test.rb`, `cancellation_recovery_test.rb`, `fs_port_test.rb`, `tools/read_test.rb`, `tools/write_test.rb`, `tools/edit_test.rb`, `checkpoints/store_test.rb`, `webrtc_transport_test.rb`, `webrtc_connection_test.rb`, `deadline_extension_test.rb` | `executor`, `claims`, `claim-control`, `claim-progress`, `runner`, `mutation`, `editor-filesystem`, `checkpoint-store`, `terminal`, `realtime` |
+| `rho-env`              | `runner_execution_test.rb`, `pool_test.rb`, `claim_orchestration_test.rb`, `cancellation_recovery_test.rb`, `fs_port_test.rb`, `tools/read_test.rb`, `tools/write_test.rb`, `tools/edit_test.rb`, `checkpoints/store_test.rb`, `webrtc_transport_test.rb`, `webrtc_connection_test.rb`, `deadline_extension_test.rb` | `executor`, `executor-library`, `claims`, `claim-control`, `claim-progress`, `runner`, `mutation`, `editor-filesystem`, `checkpoint-store`, `terminal`, `realtime` |
 | `rho-codemode`         | `code_test.rb`, `runtime_test.rb`, `claim_bridge_test.rb`                                                                                                            | `code`, `executor`                                                                            |
 | `rho-web-tools`        | `client_test.rb`, `render_test.rb`, `commands_test.rb`                                                                                                               | `web`, `dev`                                                                                  |
 | `rho-browser`          | `tools_test.rb`, `session_test.rb`, `session_idle_test.rb`, `session_popups_test.rb`                                                                                 | `browser` with real Chromium                                                                  |
-| `rho-mcp`              | `extension_test.rb`, `curation_test.rb`, `documents_test.rb`, `post_login_refresh_test.rb`, `conversations_test.rb`                                                                       | `mcp`, `mcp-session`, `mcp-sessions`, `mcp-exchange`, `captured-mcp`                          |
+| `rho-mcp`              | `connection_startup_cancellation_test.rb`, `extension_test.rb`, `curation_test.rb`, `documents_test.rb`, `post_login_refresh_test.rb`, `conversations_test.rb`                                                                       | `mcp`, `mcp-session`, `mcp-sessions`, `mcp-exchange`, `captured-mcp`                          |
 | `rho-acp`              | `acp/reference_replay_test.rb`, `acp/recovery_attach_test.rb`, `acp/permissions_test.rb`, `acp/materialization_test.rb`                                              | `editor-replay`, `editor-permissions`, `editor`, `application`, `runtime`                     |
 | `rho-acp-client`       | `tool_test.rb`, `children_test.rb`, `policy_test.rb`, `cancel_reuse_test.rb`, `child_retirement_test.rb`                                                            | `acp`, `attachments`, `adapters`, `runner-policy`                                             |
 | `rho-ingress-telegram` | `question_reconciliation_test.rb`, `workspace_commands_test.rb`, `gateway_commands_test.rb`, `participation_workflow_test.rb`, `voice_commands_test.rb`, `runtime_test.rb`, `routing_test.rb`, `input_batch_test.rb`, `recovery_test.rb`, `delivery_test.rb`, `worker_result_delivery_test.rb`, `personal_reach_outbox_test.rb`                   | `telegram`, `telegram-workers`, `telegram-cross-bot`, `telegram-render`, `telegram-transport`, `telegram-outbox` |
