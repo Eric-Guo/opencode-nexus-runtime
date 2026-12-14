@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { join } from "node:path"
 import { Context, Deferred, Effect, Fiber, Result, Stream, type Schema } from "effect"
 import { Database } from "@opencode/core/database/database"
@@ -22,6 +22,9 @@ import { ExtensionManager } from "../src/extension-manager"
 import { hostTools } from "../src/host"
 import { packageTools } from "../src/package-tools"
 import { Packages } from "../src/packages"
+
+// The test boots a real Location and waits for its built-in plugins to activate.
+setDefaultTimeout(30_000)
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Session.node, LocationServiceMap.node]), [

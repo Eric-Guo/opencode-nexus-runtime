@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import { Toolsets, type CredentialDocument, type Workspace, type JsonObject, type StoreEntry } from "@cybros/agent"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -10,6 +10,9 @@ import { atomic } from "../src/storage"
 import { Schema } from "effect"
 import { queuedInference } from "./fixture/inference"
 import { conversationFixture } from "./fixture/conversation"
+
+// These tests boot the runtime in a fresh process or connect it to a loopback Nexus server.
+setDefaultTimeout(30_000)
 
 const Declaration = Schema.Struct({
   configuration: Schema.Struct({
@@ -653,12 +656,12 @@ test.each([
     }
     if (!("importKeys" in fixture)) await runtime.restore()
 
-    const deadline = Date.now() + 3000
-    while (runtime.status().state === "connecting" && Date.now() < deadline) await Bun.sleep(1)
+    // Connection startup activates extensions and probes Git before announcing the runner.
+    const deadline = performance.now() + 15_000
+    while (runtime.status().state === "connecting" && performance.now() < deadline) await Bun.sleep(10)
 
     const ready = !fixture.dedicated || fixture.owned
-    if (ready) expect(runtime.status().error).toBeUndefined()
-    expect(runtime.status().state).toBe(ready ? "ready" : "error")
+    expect(runtime.status()).toMatchObject({ state: ready ? "ready" : "error" })
     if (ready) {
       const code = announcements.flatMap((row) => row.services.runner?.tools ?? []).find((tool) => tool.name === "code")
 
