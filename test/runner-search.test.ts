@@ -224,6 +224,7 @@ async function readPid(root: string) {
   }
 }
 
+// Bundling search and starting Node and its search tools can exceed 5s on shared runners.
 test("minified search dispatch runs in Node without Bun globals", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "nexus-node-search-")))
   try {
@@ -277,4 +278,4 @@ test("minified search dispatch runs in Node without Bun globals", async () => {
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-})
+}, 30_000)
