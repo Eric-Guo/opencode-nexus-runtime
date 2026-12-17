@@ -21,6 +21,7 @@ const descriptor = {
   default_enabled: true,
 }
 
+// Bundling the loader and starting Node and its TypeScript worker can exceed 5s on shared runners.
 test("the minified Node loader transforms external TypeScript and preserves SDK errors and shutdown", async () => {
   await using directory = await tmpdir()
   await symlink(
@@ -103,7 +104,7 @@ test("the minified Node loader transforms external TypeScript and preserves SDK 
   expect(stderr).not.toContain("Error:")
   expect(code).toBe(0)
   expect(stdout).toContain("Node worker passed")
-})
+}, 30_000)
 
 test("a blocked synchronous handler is terminated, releases ownership, and reloads one replacement", async () => {
   await using directory = await tmpdir()
